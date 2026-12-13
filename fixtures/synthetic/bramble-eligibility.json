@@ -1,0 +1,9 @@
+{
+  "synthetic": true,
+  "url": "https://example.invalid/bramble-savings/eligibility",
+  "title": "Synthetic — Bramble Savings eligibility",
+  "product": "bramble savings",
+  "sections": [
+    {"attribute": "eligibility", "locator": "Eligibility conditions", "excerpt": "Bramble Savings eligibility requires the applicant to be at least 18 years old and to hold no other Bramble Savings account."}
+  ]
+}

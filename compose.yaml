@@ -1,0 +1,53 @@
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg18
+    environment:
+      POSTGRES_USER: compass
+      POSTGRES_DB: compass
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a local password in .env}
+    ports:
+      - "127.0.0.1:${COMPASS_DB_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U compass -d compass"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  initialise:
+    profiles: [app]
+    build: ./backend
+    environment: &backend_env
+      COMPASS_DATABASE_URL: postgresql+psycopg://compass:${POSTGRES_PASSWORD:?Set a local password in .env}@db:5432/compass
+      COMPASS_PROVIDER_MODE: ${COMPASS_PROVIDER_MODE:?Set the provider mode in .env}
+    command: ["sh", "-ec", "alembic upgrade head && python -m app.ingestion /fixtures"]
+    volumes:
+      - ./fixtures/synthetic:/fixtures:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
+  backend:
+    profiles: [app]
+    build: ./backend
+    environment: *backend_env
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      initialise:
+        condition: service_completed_successfully
+
+  frontend:
+    profiles: [app]
+    build: ./frontend
+    environment:
+      COMPASS_BACKEND_ORIGIN: http://backend:8000
+    ports:
+      - "127.0.0.1:5173:5173"
+    depends_on:
+      backend:
+        condition: service_started
+
+volumes:
+  pgdata:

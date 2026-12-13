@@ -1,0 +1,10 @@
+{
+  "synthetic": true,
+  "url": "https://example.invalid/bramble-savings/overview",
+  "title": "Synthetic — Bramble Savings overview",
+  "product": "bramble savings",
+  "sections": [
+    {"attribute": "overview", "locator": "Product overview", "excerpt": "Bramble Savings is a fictional savings account for everyday deposits. The account statement is available monthly."},
+    {"attribute": "balance", "locator": "Minimum monthly balance", "excerpt": "Bramble Savings requires a minimum monthly average balance of INR 1,200."}
+  ]
+}

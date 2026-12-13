@@ -1,0 +1,10 @@
+{
+  "synthetic": true,
+  "url": "https://example.invalid/bramble-savings/charges",
+  "title": "Synthetic — Bramble Savings charges",
+  "product": "bramble savings",
+  "sections": [
+    {"attribute": "charges", "locator": "Monthly service charge", "excerpt": "The Bramble Savings monthly service charge is INR 45 after the first calendar month."},
+    {"attribute": "exceptions", "locator": "First-month exception", "excerpt": "The Bramble Savings first-calendar-month exception waives the monthly service charge for that first calendar month only."}
+  ]
+}

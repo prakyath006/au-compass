@@ -36,7 +36,52 @@ The technologies proposed in the [master engineering specification](MASTER_SPEC.
 
 ## Development status
 
-Prompt Pirates has been shortlisted for Phase 4. This repository contains the proposed engineering specification and collaboration guidelines. Application development has yet to begin. See [MASTER_SPEC.md](MASTER_SPEC.md) for the design, acceptance criteria, and proposed milestones.
+Prompt Pirates has been shortlisted for Phase 4. G0 is a local application with a React interface, a FastAPI service, and PostgreSQL-backed full-text retrieval over fictional products. Supported questions return a source excerpt and citation. Queries outside that evidence scope receive an abstention. See the [G0 report](evaluation/reports/g0/REPORT.md) for verified behavior and limitations, and [MASTER_SPEC.md](MASTER_SPEC.md) for the proposed milestones.
+
+## Run locally
+
+Use Docker Compose, or use a local PostgreSQL server with Python 3.11 or 3.12, `uv`, and Node.js 22.12+ or 24 LTS. Copy `.env.example` to `.env` and replace the database password placeholder in both values with the same random URL-safe value. Set `COMPASS_DB_PORT=55433` in `.env` if a local service already uses `5432`. In that case, update the port in `COMPASS_DATABASE_URL` for host-mode commands.
+
+Run the full development stack from the repository root.
+
+```sh
+docker compose --profile app up --build
+```
+
+Open `http://127.0.0.1:5173`. Try `What is the minimum balance for Bramble Savings?` and `What is the overdraft interest rate for Bramble Savings?`. The cited `example.invalid` URLs identify synthetic fixture documents.
+
+For host-mode development, use `docker compose up -d db` or point `COMPASS_DATABASE_URL` at a dedicated local PostgreSQL database. Start the backend from `backend/`.
+
+```sh
+uv sync --locked --python 3.12
+uv run --locked alembic upgrade head
+uv run --locked python -m app.ingestion ../fixtures/synthetic
+uv run --locked uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000 --no-access-log
+```
+
+In a second terminal, start the UI from `frontend/`.
+
+```sh
+npm ci
+npm run dev
+```
+
+Use `curl` (`curl.exe` in Windows PowerShell) to check the backend.
+
+```sh
+curl http://127.0.0.1:8000/healthz
+curl http://127.0.0.1:8000/readyz
+```
+
+`/healthz` reports process liveness. `/readyz` checks whether the fixture database has an active release. Selecting `live` returns HTTP 503 for readiness and queries until live adapters are implemented. OpenAPI is available at `http://127.0.0.1:8000/docs`.
+
+### Checks
+
+- After running migrations and ingestion on a dedicated test database, run `uv run --locked pytest -q` from `backend/`. The suite checks idempotent ingestion and exercises real PostgreSQL queries.
+- From `frontend/`, run `npm run build` for TypeScript and bundling checks. With both application servers running, run `npm test`. Use `npx playwright install chromium` for a local Playwright browser, or set `COMPASS_BROWSER_CHANNEL=msedge` to reuse an installed Microsoft Edge.
+- Stop the Compose stack with `docker compose --profile app down`.
+
+See [requirements](docs/requirements.md), [architecture](docs/architecture.md), [decisions](docs/decisions.md), and [implementation status](docs/implementation-status.md).
 
 ## Collaborating
 

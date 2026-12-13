@@ -1,0 +1,10 @@
+{
+  "synthetic": true,
+  "url": "https://example.invalid/lantern-savings/overview",
+  "title": "Synthetic — Lantern Savings overview",
+  "product": "lantern savings",
+  "sections": [
+    {"attribute": "overview", "locator": "Product overview", "excerpt": "Lantern Savings is a fictional savings account intended for setting money aside for a savings goal. Statements are available quarterly."},
+    {"attribute": "balance", "locator": "Minimum monthly balance", "excerpt": "Lantern Savings requires a minimum monthly average balance of INR 2,400."}
+  ]
+}

@@ -8,7 +8,7 @@
 
 ## 1. Source of truth and non-negotiables
 
-Use the official `1_AI_Discovery.docx` as the functional and evaluation contract, `User manual2c81aab.pdf` as the infrastructure/security contract, and `AU_Compass_Prompt_Pirates_Submission.pdf` as the team's shortlisted design commitment. If conflicting, follow the latest official instruction and record the difference in `docs/decisions.md`. The updated schedule shows Phase 4 on 11–20 December. No actual API permissions or quota are assumed.
+Use the official `1_AI_Discovery.docx` as the functional and evaluation contract, `User manual2c81aab.pdf` as the infrastructure/security contract, and `AU_Compass_Prompt_Pirates_Submission.pdf` as the team's shortlisted design commitment. If conflicting, follow the latest official instruction and record the difference in `docs/decisions.md`. Phase 4 is the organiser's prototype round. The orientation schedule recorded for planning shows 11–20 December. Confirm the final portal cutoff separately. No actual API permissions or quota are assumed.
 
 Official indicative scoring: answer quality/grounding/citations 30%; customer experience/accessibility/innovation 20%; security/privacy/responsible AI 15%; scalability/reliability/cloud 15%; integration 10%; evidence/evaluation 5%; cost/maintainability 5%. Qualification thresholds may override score. Sources: challenge sections 5, 7, 8, 10 and participant manual sections 2–11.
 
@@ -42,7 +42,7 @@ au-compass/
   README.md
 ```
 
-Prakyath: query, provider adapters, compiler, rules and verification. Chandramuhilan: schema/migrations, ingestion, source/version storage, Evolve. Rahul: web UI/widget, admin UI, deployment and operational metrics. All: test dataset, independent review, documentation. Propose Rahul as cost owner (confirm); assign another member to review high-risk rules instead of self-approving when possible. Keep short-lived branches, small PRs, one owner per shared contract, no force pushes. Integrate at least daily. Backend owns OpenAPI; database owner owns migrations; fixture contracts change via reviewed PR.
+Prakyath Nandigam proposes primary implementation ownership. Chandramuhilan M and Rahul Bind’s workstreams, contract ownership, review assignments and the cloud cost owner require team confirmation. Keep short-lived branches and small PRs, avoid force pushes, and integrate at least daily. Review changes to OpenAPI, migrations and fixture contracts with teammates. Arrange independent review of high-risk rules before executable rule releases.
 
 ## 4. Storage contract (logical schema)
 
@@ -156,19 +156,23 @@ $100 AWS team budget. Internal $70 operating ceiling and $30 reserve; confirm ac
 
 ## 9. Delivery milestones (proposed, subject to actual team progress)
 
+G0–G6 are internal gates within the organiser's Phase 4. The Idea Phase deck's slide 15 describes three delivery stages. Foundation maps to G0–G1, Differentiation to G2–G3, and Integration to G3–G6. G3 bridges knowledge lifecycle work and the first integration features. The dates below are the current internal plan. Slides 4–9 retain the original Compile, Verify and Evolve commitments.
+
 | Gate | Date | Exit condition |
 |---|---|---|
 | G0 | 13–14 Dec | Repo, contracts, local database, synthetic end-to-end request through actual HTTP and UI; explicit fixture mode, citations/abstention tested |
 | G1 | 14–15 Dec | Approved source sample ingested, live model canary if credentials arrive; baseline retrieval + citations; real corpus coverage report begins |
 | G2 | 15–16 Dec | Validated typed extraction, three-valued rule engine, evidence checks, bounded graph retrieval; real-data regression cases |
 | G3 | 16–17 Dec | Change lifecycle + revocation + review, widget, multi-turn and multilingual, voice when available |
-| G4 | 17–18 Dec | Full authorised inventory refresh status, deployable prototype, admin auth, monitoring, security checks, integration demo |
+| G4 | 17–18 Dec | Demonstrated automatic refresh within 24 hours across the authorised inventory, monitored admin-triggered refresh, deployable prototype, admin auth, security checks, integration demo |
 | G5 | 18–19 Dec | Frozen held-out evaluation, live baseline/full runs, human review, load and cost report, defect fixes |
 | G6 | 20 Dec | Reproducible setup, recorded demo, final report/slides, submission verification; target before evening |
 
 If provider access is late, keep implementation/test work local and raise blockers via organisers. Do not present mock mode as completed. If scope is tight, cut graph sophistication and broad structured compilation before sacrificing citations, safety, refresh, integration or evidence. Keep mandatory gaps explicit.
 
 ## 10. Official requirement and deliverables traceability
+
+See the [requirements matrix](docs/requirements.md) for gate assignments and verified status. The [G0 execution report](evaluation/reports/g0/REPORT.md) records the synthetic foundation evidence.
 
 | Official requirement / deliverable | Proof to collect |
 |---|---|
@@ -181,5 +185,6 @@ If provider access is late, keep implementation/test work local and raise blocke
 | Working demo, source/setup, diagrams/stack, ingestion and API docs (7) | accessible demo URL if approved, repo commit, README, architecture and data-flow docs |
 | Evaluation dataset/methodology and detailed metrics, load/security results (3B, 7) | versioned cases, scoring script, baseline outputs, human review, cost/latency/load/security reports |
 | Monitoring, limitations and improvements, recorded demo, final presentation/live demo (7) | runbook, metrics, limitations list, video, final slides |
+| Third-party disclosure and general-information boundary (10) | inventory of models, datasets, APIs, frameworks and licences, plus evidence of bounded advice and transaction routing |
 
 Do not mark an item complete solely because code exists. Acceptance requires execution evidence. Final portal-specific file/URL formats are not yet confirmed; obtain them separately.

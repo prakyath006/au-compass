@@ -1,0 +1,11 @@
+{
+  "synthetic": true,
+  "url": "https://example.invalid/lantern-savings/conditions",
+  "title": "Synthetic — Lantern Savings conditions and charges",
+  "product": "lantern savings",
+  "sections": [
+    {"attribute": "eligibility", "locator": "Eligibility conditions", "excerpt": "Lantern Savings eligibility requires one adult account holder aged 18 or older. The account cannot be opened jointly."},
+    {"attribute": "charges", "locator": "Monthly service charge", "excerpt": "The Lantern Savings monthly service charge is INR 20 for months in which a printed statement is requested."},
+    {"attribute": "exceptions", "locator": "Electronic statement exception", "excerpt": "The Lantern Savings electronic statement exception waives the service charge in months in which no printed statement is requested."}
+  ]
+}
