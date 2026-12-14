@@ -243,7 +243,7 @@ class Crawler:
     def __init__(self, manifest: Manifest, transport: FixtureTransport | NetworkTransport):
         self.manifest = manifest
         self.transport = transport
-        self.robots: dict[str, Protego | None] = {}
+        self.robots: dict[str, Protego | str] = {}
         self.rate_lock = Lock()
         self.next_time = 0.0
 
@@ -271,16 +271,17 @@ class Crawler:
     def prepare_robots(self) -> None:
         for host in self.manifest.domains:
             url = f"https://{host}/robots.txt"
-            self.robots[host] = None
+            self.robots[host] = "robots policy unavailable"
             if any(rule.matches(url) for rule in self.manifest.exclusions):
                 continue
             try:
                 reply = self.request(url, Attempt(url, "robots", "failed"))
                 if reply.status in {404, 410}:
                     self.robots[host] = Protego.parse("")
-                if (
-                    reply.status == 200
-                    and len(reply.body) <= self.manifest.max_bytes
+                elif reply.status != 200:
+                    self.robots[host] = f"robots policy unavailable (HTTP {reply.status})"
+                elif (
+                    len(reply.body) <= self.manifest.max_bytes
                     and reply.headers.get("content-type", "").split(";")[0] == "text/plain"
                 ):
                     self.robots[host] = Protego.parse(reply.body.decode("utf-8-sig"))
@@ -298,9 +299,9 @@ class Crawler:
             return attempt
         for hop in range(self.manifest.max_redirects + 1):
             try:
-                rules = self.robots.get(urlsplit(current).hostname)
-                if rules is None:
-                    raise CrawlError("robots policy unavailable")
+                rules = self.robots.get(urlsplit(current).hostname, "robots policy unavailable")
+                if isinstance(rules, str):
+                    raise CrawlError(rules)
                 if not rules.can_fetch(current, AGENT):
                     attempt.status, attempt.reason = "excluded", "robots policy"
                     return attempt
