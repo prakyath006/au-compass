@@ -16,6 +16,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from app.api import MAX_QUERY_LENGTH, Claim, QueryRequest, QueryResponse, Readiness
 from app.config import Settings
 from app.db import database_engine
+from app.g1_query import answer_g1, check_mode, ready_release
+from app.model_adapters import ProviderUnavailable
 from app.retrieval import active_release, retrieve
 from app.security import contains_sensitive_data, sanitize
 
@@ -148,25 +150,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/readyz", response_model=Readiness)
     def readiness(response: Response) -> Readiness:
-        if settings.provider_mode == "live":
+        try:
+            check_mode(settings)
+        except ProviderUnavailable:
             response.status_code = 503
             return Readiness(
-                status="unavailable", mode="live", database="not_checked", reason="live_provider_unavailable"
+                status="unavailable",
+                mode=settings.provider_mode,
+                database="not_checked",
+                reason="live_provider_unavailable",
             )
         try:
             with engine.connect() as connection:
-                release = active_release(connection)
+                release = (
+                    active_release(connection)
+                    if settings.retrieval_profile == "g0"
+                    else ready_release(connection, settings)
+                )
+        except ProviderUnavailable:
+            response.status_code = 503
+            return Readiness(
+                status="unavailable",
+                mode=settings.provider_mode,
+                database="ready",
+                reason="embeddings_unavailable",
+            )
         except SQLAlchemyError:
             response.status_code = 503
             return Readiness(
-                status="unavailable", mode="fixture", database="unavailable", reason="database_unavailable"
+                status="unavailable",
+                mode=settings.provider_mode,
+                database="unavailable",
+                reason="database_unavailable",
             )
         if release is None:
             response.status_code = 503
             return Readiness(
-                status="unavailable", mode="fixture", database="ready", reason="fixture_release_missing"
+                status="unavailable",
+                mode=settings.provider_mode,
+                database="ready",
+                reason="knowledge_release_missing",
             )
-        return Readiness(status="ready", mode="fixture", database="ready", knowledge_release=release)
+        return Readiness(
+            status="ready", mode=settings.provider_mode, database="ready", knowledge_release=release
+        )
 
     @app.post(QUERY_PATH, response_model=QueryResponse)
     def query(body: QueryRequest, request: Request) -> QueryResponse | JSONResponse:
@@ -179,39 +206,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 request_id, 422, "sensitive_input", "Remove sensitive information and try again."
             )
 
-        def result(status, answer, release=None, citation=None, http_status=200):
-            claims = [Claim(text=citation.excerpt, citation_ids=[citation.id])] if citation else []
+        def result(status, answer, release=None, citations=(), http_status=200):
+            claims = [Claim(text=citation.excerpt, citation_ids=[citation.id]) for citation in citations]
             payload = QueryResponse(
                 request_id=request_id,
                 session_id=body.session_id or uuid4(),
                 status=status,
                 answer=answer,
                 knowledge_release=release,
-                citations=[citation] if citation else [],
+                citations=list(citations),
                 claims=claims,
                 mode=settings.provider_mode,
                 latency_ms=round((perf_counter() - request.state.started) * 1000),
             )
             return payload if http_status == 200 else JSONResponse(jsonable_encoder(payload), http_status)
 
-        if settings.provider_mode == "live":
-            return result("unavailable", "Live provider operation is unavailable in G0.", http_status=503)
         try:
-            with engine.connect() as connection:
-                release = active_release(connection)
-                citation = (
-                    retrieve(connection, release, cleaned)
-                    if release and body.language in {"auto", "en"}
-                    else None
-                )
+            check_mode(settings)
+            if settings.retrieval_profile == "g0":
+                with engine.connect() as connection:
+                    release = active_release(connection)
+                    citation = (
+                        retrieve(connection, release, cleaned)
+                        if release and body.language in {"auto", "en"}
+                        else None
+                    )
+                citations = [citation] if citation else []
+            else:
+                release, citations = answer_g1(engine, settings, cleaned, body.language)
+        except ProviderUnavailable:
+            return result("unavailable", "The selected live configuration is unavailable.", http_status=503)
         except SQLAlchemyError:
             return result("unavailable", "The knowledge store is unavailable.", http_status=503)
         if not release:
-            return result("unavailable", "The synthetic knowledge release is unavailable.", http_status=503)
-        if citation:
-            return result("answered", citation.excerpt, release, citation)
-        return result(
-            "abstained", "The synthetic sources do not support an answer to this question.", release
+            return result("unavailable", "The selected knowledge release is unavailable.", http_status=503)
+        if citations:
+            return result(
+                "answered", "\n\n".join(citation.excerpt for citation in citations), release, citations
+            )
+        message = (
+            "The approved evidence does not support an answer to this question."
+            if settings.retrieval_profile == "g1-approved"
+            else "The synthetic sources do not support an answer to this question."
         )
+        return result("abstained", message, release)
 
     return app

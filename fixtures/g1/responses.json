@@ -1,0 +1,11 @@
+{
+  "https://banking.example.invalid/robots.txt": {"file": "robots.txt", "headers": {"content-type": "text/plain"}},
+  "https://banking.example.invalid/sitemap.xml": {"file": "sitemap.xml", "headers": {"content-type": "application/xml"}},
+  "https://banking.example.invalid/sitemaps/products.xml": {"file": "products.xml", "headers": {"content-type": "application/xml"}},
+  "https://banking.example.invalid/accounts/cedar/balance": {"file": "cedar-balance.html", "headers": {"content-type": "text/html"}},
+  "https://banking.example.invalid/accounts/cedar/charges": {"file": "cedar-charges.html", "headers": {"content-type": "text/html"}},
+  "https://banking.example.invalid/accounts/cedar/fees": {"status": 302, "headers": {"location": "/accounts/cedar/charges"}},
+  "https://banking.example.invalid/accounts/alder/terms": {"file": "alder.html", "headers": {"content-type": "text/html"}},
+  "https://banking.example.invalid/support/statements": {"file": "statements.html", "headers": {"content-type": "text/html"}},
+  "https://banking.example.invalid/support/disputes.pdf": {"file": "disputes.pdf", "headers": {"content-type": "application/pdf"}}
+}

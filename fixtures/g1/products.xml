@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://banking.example.invalid/accounts/cedar/balance</loc></url>
+  <url><loc>https://banking.example.invalid/accounts/cedar/balance#branches</loc></url>
+  <url><loc>https://banking.example.invalid/accounts/cedar/charges</loc></url>
+  <url><loc>https://banking.example.invalid/accounts/cedar/fees</loc></url>
+  <url><loc>https://banking.example.invalid/accounts/alder/terms</loc></url>
+  <url><loc>https://banking.example.invalid/support/statements</loc></url>
+  <url><loc>https://banking.example.invalid/support/disputes.pdf</loc></url>
+  <url><loc>https://banking.example.invalid/support/application</loc></url>
+  <url><loc>https://banking.example.invalid/support/internal/notes</loc></url>
+</urlset>

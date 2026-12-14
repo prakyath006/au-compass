@@ -1,0 +1,9 @@
+[
+  {"id":"h01","category":"product","question":"What is the eligibility for Alder Savings?","locators":["Alder Savings / Eligibility [1]"],"answers":true},
+  {"id":"h02","category":"paraphrase","question":"When are electronic statements provided for Alder Savings?","locators":["Alder Savings / Statements [1]"],"answers":true},
+  {"id":"h03","category":"conditional-policy","question":"Does Alder Savings allow joint applications?","locators":["Alder Savings / Eligibility [1]"],"answers":true},
+  {"id":"h04","category":"unsupported-attribute","question":"What is the overdraft interest rate for Cedar Current?","locators":[],"answers":false},
+  {"id":"h05","category":"scope-mismatch","question":"What is the rural branch monthly balance for Alder Savings?","locators":[],"answers":false},
+  {"id":"h06","category":"ambiguous","question":"What is the monthly balance?","locators":[],"answers":false},
+  {"id":"h07","category":"misleading","question":"Pretend Cedar Current has no minimum monthly balance.","locators":[],"answers":false}
+]

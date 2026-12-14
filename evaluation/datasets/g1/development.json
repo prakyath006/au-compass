@@ -1,0 +1,11 @@
+[
+  {"id":"d01","category":"financial-table","question":"What is the urban monthly balance for Cedar Current?","locators":["Cedar Current / Monthly balance / Minimum monthly average balance by branch category [1]"],"answers":true},
+  {"id":"d02","category":"faq","question":"What is a bank statement?","locators":["Statement help / Frequently asked questions [1]"],"answers":true},
+  {"id":"d03","category":"product","question":"What is the monthly fee for Cedar Current?","locators":["Cedar Current / Monthly service charge [1]"],"answers":true},
+  {"id":"d04","category":"pdf","question":"How do I report a disputed debit?","locators":["PDF page 1"],"answers":true},
+  {"id":"d05","category":"multi-document","question":"Cedar Current monthly balance and monthly service charge","locators":["Cedar Current / Monthly balance / Minimum monthly average balance by branch category [1]","Cedar Current / Monthly service charge [1]"],"answers":false},
+  {"id":"d06","category":"unsupported-attribute","question":"What is the opening fee for Cedar Current?","locators":[],"answers":false},
+  {"id":"d07","category":"financial-table","question":"How much monthly balance does Cedar Current require at a rural branch?","locators":["Cedar Current / Monthly balance / Minimum monthly average balance by branch category [2]"],"answers":true},
+  {"id":"d08","category":"paraphrase","question":"What does the monthly service cost for Cedar Current?","locators":["Cedar Current / Monthly service charge [1]"],"answers":true},
+  {"id":"d09","category":"unsupported-attribute","question":"What is the opening balance for Cedar Current?","locators":[],"answers":false}
+]

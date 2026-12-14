@@ -73,7 +73,7 @@ curl http://127.0.0.1:8000/healthz
 curl http://127.0.0.1:8000/readyz
 ```
 
-`/healthz` reports process liveness. `/readyz` checks whether the fixture database has an active release. Selecting `live` returns HTTP 503 for readiness and queries until live adapters are implemented. OpenAPI is available at `http://127.0.0.1:8000/docs`.
+`/healthz` reports process liveness. `/readyz` checks whether the fixture database has an active release. In the G0 profile, selecting `live` returns HTTP 503 for readiness and queries. OpenAPI is available at `http://127.0.0.1:8000/docs`.
 
 ### Checks
 
@@ -82,6 +82,21 @@ curl http://127.0.0.1:8000/readyz
 - Stop the Compose stack with `docker compose --profile app down`.
 
 See [requirements](docs/requirements.md), [architecture](docs/architecture.md), [decisions](docs/decisions.md), and [implementation status](docs/implementation-status.md).
+
+## G1 local ingestion and retrieval
+
+Point `COMPASS_DATABASE_URL` at a dedicated local PostgreSQL database with pgvector available. From `backend/`, run the migration and load the fictional sitemap corpus.
+
+```sh
+uv sync --locked --python 3.12
+uv run --locked alembic upgrade head
+uv run --locked python -m app.content ../fixtures/g1/manifest.json --fixtures ../fixtures/g1
+uv run --locked python -m app.retrieval_eval ../evaluation/datasets/g1/development.json
+```
+
+Set `COMPASS_RETRIEVAL_PROFILE=g1-local` and `COMPASS_PROVIDER_MODE=fixture` before starting FastAPI to use this corpus. Try `What is the rural monthly balance for Cedar Current?` in the existing React client. Use `COMPASS_BROWSER_PROFILE=g1` to run its G1 Playwright scenario. The `g0` profile still uses the original fixture release and answer behavior.
+
+Approved-source crawling requires a separate manifest with confirmed scope and an approval reference, plus `COMPASS_ALLOW_LIVE_CRAWL=1`. The repository includes no approved live scope. Provider calls require `g1-approved`, `live`, `COMPASS_ALLOW_PROVIDER_CALLS=true`, an explicit `COMPASS_PROVIDER`, both model IDs and the embedding dimensions. Use `COMPASS_OPENAI_API_KEY` for OpenAI or the organiser-approved AWS credential chain and `COMPASS_AWS_REGION` for Bedrock. Bedrock embedding requests use the Titan Text Embeddings V2 request format. Once calls are authorised, run `python -m app.model_adapters --canary` to test one embedding and one evidence selection on inert text. Then run `python -m app.search` to populate the approved release's cache before enabling live queries. The separate `g1-approved` and `deterministic-only` configuration uses excerpts without model calls. See the [G1 report](evaluation/reports/g1/REPORT.md) for scope and evidence.
 
 ## Collaborating
 

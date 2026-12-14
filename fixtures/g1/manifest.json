@@ -1,0 +1,17 @@
+{
+  "corpus": "local",
+  "domains": ["banking.example.invalid"],
+  "sitemap_seeds": ["https://banking.example.invalid/sitemap.xml"],
+  "sitemap_rules": [
+    {"url": "https://banking.example.invalid/sitemap.xml"},
+    {"url": "https://banking.example.invalid/sitemaps/", "prefix": true}
+  ],
+  "document_rules": [
+    {"url": "https://banking.example.invalid/accounts/cedar/", "prefix": true, "product": "cedar current", "context": "cedar retail"},
+    {"url": "https://banking.example.invalid/accounts/alder/", "prefix": true, "product": "alder savings", "context": "alder retail"},
+    {"url": "https://banking.example.invalid/support/", "prefix": true, "context": "general"}
+  ],
+  "exclusions": [{"url": "https://banking.example.invalid/support/internal/", "prefix": true}],
+  "requests_per_second": 10,
+  "workers": 4
+}

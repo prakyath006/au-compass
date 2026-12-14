@@ -1,7 +1,7 @@
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -13,7 +13,21 @@ class Settings(BaseSettings):
     )
 
     database_url: SecretStr
-    provider_mode: Literal["fixture", "live"]
+    provider_mode: Literal["fixture", "live", "deterministic-only"]
+    retrieval_profile: Literal["g0", "g1-local", "g1-approved"] = "g0"
+    retrieval_k: int = Field(default=8, ge=1, le=30)
+    rrf_constant: int = Field(default=60, ge=1, le=1000)
+    allow_provider_calls: bool = False
+    provider: Literal["openai", "bedrock"] | None = None
+    embedding_model: str = ""
+    generation_model: str = ""
+    embedding_dimensions: int = 0
+    provider_timeout: float = 10
+    provider_retries: int = 1
+    embedding_batch_size: int = 8
+    max_output_tokens: int = 256
+    openai_api_key: SecretStr | None = None
+    aws_region: str = ""
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
     @field_validator("database_url")

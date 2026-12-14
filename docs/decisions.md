@@ -25,3 +25,10 @@ Reviewed the official challenge brief, participant guide, design submission, and
 ## Delivery risks
 
 The authoritative source inventory, source precedence policy, approved service permissions, available model quotas, production traffic expectations and exact portal requirements remain open. Test refresh coverage against the authorised URL denominator. Validate rule applicability and exceptions with independent evidence and report gaps explicitly. Keep the cloud spend under team control and confirm authorised AWS region and any documented exceptions before deployment.
+
+## G1 implementation decisions
+
+- Keep G0, synthetic G1, and approved G1 in separate release namespaces. G1 reuses source, chunk, evidence, and release storage with additional crawl-attempt metadata and stable chunk hashes. Treat an incomplete crawl as ineligible for activation. Scheduling, reviews and rule revocation remain later work.
+- Prefer structure-preserving extraction and explicit limitations. HTML table rows retain headers and cell positions. Merged or ambiguous tables, PDFs needing OCR or table extraction, and overlong sections are recorded as incomplete. Effective dates come only from explicit ISO metadata or date labels.
+- Use exact PostgreSQL vector distance over the selected model and dimension for the initial baseline. Test vectors have their own cache namespace and are excluded from application queries. RRF defaults to constant 60 and eight candidates per channel. Approximate indexing and any quality comparison require measured corpus evidence. [pgvector retrieval reference](https://github.com/pgvector/pgvector#querying)
+- Keep the approved corpus and outbound models explicitly gated. A live answer selects evidence IDs and returns exact excerpts. Full claim verification and bank rule execution remain later work. The synthetic browser only accepts fixture-mode responses.

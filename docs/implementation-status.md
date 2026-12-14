@@ -15,3 +15,7 @@ The isolated native PostgreSQL installation lacks pgvector. Compose provides the
 ## Later milestones
 
 Authorised content ingestion, provider integration, compiled rules, hybrid search, release changes and revocations, contextual follow-ups, multilingual and voice UX, the embeddable widget, deployment and final evaluation are tracked in the [official requirements matrix](requirements.md). Prakyath Nandigam proposes primary implementation ownership. Teammate responsibilities remain subject to confirmation.
+
+## G1 locally verified and externally blocked
+
+The synthetic path uses sitemap discovery, scoped crawling, structural extraction, immutable versioned evidence and PostgreSQL keyword retrieval. Similarity storage and fusion are exercised locally with integration-only vectors. The approved corpus, provider canary, semantic-quality comparison and live evidence remain blocked pending organiser authorisation. See the [G1 report](../evaluation/reports/g1/REPORT.md) for execution details. G2 rule compilation has not started.

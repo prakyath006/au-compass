@@ -17,7 +17,7 @@ FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "synthetic"
 
 @pytest.fixture(scope="module")
 def settings():
-    return Settings(provider_mode="fixture")
+    return Settings(provider_mode="fixture", retrieval_profile="g0")
 
 
 @pytest.fixture(scope="module")
@@ -38,12 +38,23 @@ def test_initial_release_is_idempotent_and_sealed(engine):
     after = ingest(engine, FIXTURES)
     assert before[0] == after[0] and not after[1]
     with engine.connect() as connection:
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0001_g0"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() in {
+            "0001_g0",
+            "0002_g1",
+        }
         counts = connection.execute(
             text("""
-            SELECT (SELECT count(*) FROM sources), (SELECT count(*) FROM source_versions),
-                   (SELECT count(*) FROM chunks), (SELECT count(*) FROM evidence),
-                   (SELECT count(*) FROM releases WHERE active), (SELECT count(*) FROM release_members)
+            WITH versions AS (
+                SELECT v.id FROM source_versions v JOIN sources s ON s.id = v.source_id
+                WHERE s.approved_scope = 'synthetic'
+            ), fixture_chunks AS (
+                SELECT id FROM chunks WHERE source_version_id IN (SELECT id FROM versions)
+            )
+            SELECT (SELECT count(*) FROM sources WHERE approved_scope = 'synthetic'),
+                   (SELECT count(*) FROM versions), (SELECT count(*) FROM fixture_chunks),
+                   (SELECT count(*) FROM evidence WHERE chunk_id IN (SELECT id FROM fixture_chunks)),
+                   (SELECT count(*) FROM releases WHERE active AND id LIKE 'fixture-%'),
+                   (SELECT count(*) FROM release_members WHERE release_id LIKE 'fixture-%')
         """)
         ).one()
         assert tuple(counts) == (5, 5, 10, 10, 1, 5)

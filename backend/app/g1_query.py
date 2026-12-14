@@ -1,0 +1,68 @@
+from sqlalchemy import text
+
+from app.model_adapters import ModelAdapter, ProviderUnavailable, check_provider
+from app.search import corpus_release, safe_evidence, search
+
+
+def check_mode(settings):
+    permitted = {"g0": {"fixture"}, "g1-local": {"fixture"}, "g1-approved": {"deterministic-only", "live"}}
+    if settings.provider_mode not in permitted[settings.retrieval_profile]:
+        raise ProviderUnavailable("provider mode is incompatible with the selected corpus")
+    if settings.provider_mode == "live":
+        check_provider(settings)
+
+
+def ready_release(connection, settings):
+    release = corpus_release(connection, settings.retrieval_profile.removeprefix("g1-"))
+    if release and settings.provider_mode == "live":
+        missing = connection.execute(
+            text("""
+            SELECT EXISTS (
+                SELECT 1 FROM release_members rm JOIN chunks c ON c.source_version_id = rm.source_version_id
+                WHERE rm.release_id = :release AND NOT EXISTS (
+                    SELECT 1 FROM chunk_embeddings ce WHERE ce.chunk_id = c.id AND ce.model = :model
+                    AND ce.dimensions = :dimensions AND NOT ce.test_only
+                )
+            )
+        """),
+            {
+                "release": release,
+                "model": f"{settings.provider}:{settings.embedding_model}",
+                "dimensions": settings.embedding_dimensions,
+            },
+        ).scalar_one()
+        if missing:
+            raise ProviderUnavailable("approved release embeddings are not ready")
+    return release
+
+
+def answer_g1(engine, settings, question, language):
+    provider = None
+    try:
+        with engine.connect() as connection:
+            release = ready_release(connection, settings)
+            if not release or language not in {"auto", "en"}:
+                return release, []
+            semantic = None
+            if settings.provider_mode == "live":
+                provider = ModelAdapter(settings)
+                semantic = (provider, provider.embed([question])[0])
+            candidates = search(
+                connection,
+                release,
+                question,
+                limit=settings.retrieval_k,
+                constant=settings.rrf_constant,
+                semantic=semantic,
+            )
+        citations = safe_evidence(candidates, question)
+        if provider and citations:
+            selected = provider.select_evidence(
+                question, [{"id": citation.id, "excerpt": citation.excerpt} for citation in citations]
+            )
+            by_id = {citation.id: citation for citation in citations}
+            citations = [by_id[evidence_id] for evidence_id in selected]
+        return release, citations
+    finally:
+        if provider:
+            provider.log_usage()

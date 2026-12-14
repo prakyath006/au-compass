@@ -24,7 +24,7 @@ _QUESTION_WORDS = frozenset(
 def active_release(connection: Connection) -> str | None:
     return connection.execute(
         text("""
-        SELECT r.id FROM releases r WHERE r.active AND EXISTS (
+        SELECT r.id FROM releases r WHERE r.active AND r.id LIKE 'fixture-%' AND EXISTS (
             SELECT 1 FROM release_members rm JOIN chunks c ON c.source_version_id = rm.source_version_id
             JOIN evidence e ON e.chunk_id = c.id WHERE rm.release_id = r.id
         )

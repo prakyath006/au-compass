@@ -68,7 +68,7 @@ function App() {
       <form className="rounded-xl border border-slate-200 bg-white p-5" onSubmit={submit} aria-busy={result.kind === 'loading'}>
         <label htmlFor="question" className="block font-medium">Ask about a fictional banking product</label>
         <p id="question-hint" className="mt-1 text-sm text-slate-600">
-          Try Bramble Savings or Lantern Savings. Remove personal or financial identifiers before submitting.
+          Remove personal or financial identifiers before submitting.
         </p>
         <textarea id="question" aria-describedby="question-hint" value={question} maxLength={500} required
           onChange={event => setQuestion(event.target.value)} rows={3}

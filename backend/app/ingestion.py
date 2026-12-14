@@ -78,7 +78,9 @@ def ingest(engine: Engine, directory: Path) -> tuple[str, bool]:
     release_id = "fixture-" + digest("\n".join(digest(snapshot) for _, snapshot in snapshots))
     with engine.begin() as connection:
         connection.execute(text("SELECT pg_advisory_xact_lock(713042601)"))
-        current = connection.execute(text("SELECT id FROM releases WHERE active")).scalar_one_or_none()
+        current = connection.execute(
+            text("SELECT id FROM releases WHERE active AND id LIKE 'fixture-%'")
+        ).scalar_one_or_none()
         if current == release_id:
             return release_id, False
         if current is not None:

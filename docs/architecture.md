@@ -62,6 +62,12 @@ flowchart TD
 2. **Verify** combines keyword and approved semantic retrieval with bounded graph expansion and deterministic evaluation where applicability is known. The service checks every material claim, ties it to evidence from the selected release, and clarifies, abstains, or directs customers to official support when warranted.
 3. **Evolve** compares source versions, traces affected rules and caches, revokes stale critical facts, and stages candidate releases for independent review and regression tests before atomic publication. Revocations continue to apply through rollback. Crawl health, coverage, failures and freshness are visible to authorised administrators.
 
+## G1 ingestion and retrieval
+
+An explicit inventory manifest drives a bounded sitemap discovery and fetch pipeline. A local file transport exercises the same URL, redirect and robots policies without network traffic. Approved transport requires an out-of-repository approval reference and an explicit live-crawl switch. Extraction stores structured snapshots and locators, then indexes evidence in immutable source versions. `fixture`, `local` and `approved` have independent active release pointers. An incomplete crawl retains its attempt records and extracted versions while the prior release remains active.
+
+The G1 baseline ranks PostgreSQL keyword evidence across documents. Conservative lexical and scope gates determine when exact excerpts can be cited. With approved model access, the selected embedding adapter caches vectors by immutable chunk, model and dimension, and RRF combines keyword and similarity rankings. The generation adapter receives bounded approved candidate excerpts and can select their evidence IDs. The server validates the selection and renders the persisted excerpts. Compile's rule extraction, full Verify claim validation, and Evolve's review and revocation workflow retain their planned gates.
+
 ## G0 security boundary
 
 Local app ports bind to loopback. The API caps the body at 8 KiB and query text at 500 characters. It accepts explicit local CORS origins, rejects common sensitive patterns, uses fixed parameterised database queries and bounded result counts, and logs request metadata with generated request IDs. The UI renders source content as React text and displays synthetic URLs as text. Request IDs and opaque session UUIDs convey no stored conversational state. The fixture pipeline does not execute instructions inside documents.
