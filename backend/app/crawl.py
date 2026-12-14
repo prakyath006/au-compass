@@ -158,6 +158,8 @@ class FixtureTransport:
 
     def __call__(self, url: str) -> Response:
         entry = self.responses.get(url, {"status": 404})
+        if entry.get("timeout"):
+            raise TimeoutError
         body = b""
         if "file" in entry:
             target = (self.directory / entry["file"]).resolve()
@@ -212,6 +214,8 @@ class NetworkTransport:
                         raise CrawlError("response time or size limit exceeded")
                     body.extend(part)
                 return Response(200, headers, bytes(body))
+        except httpx.TimeoutException:
+            raise TimeoutError from None
         except httpx.TransportError:
             return Response(503, {})
 
@@ -243,7 +247,13 @@ class Crawler:
                 time.sleep(max(0, self.next_time - time.monotonic()))
                 self.next_time = time.monotonic() + max(spacing, 1 / self.manifest.requests_per_second)
             attempt.requests += 1
-            reply = self.transport(url)
+            try:
+                reply = self.transport(url)
+            except TimeoutError:
+                if retry == self.manifest.retries:
+                    raise CrawlError("request timed out") from None
+                time.sleep(0.25 * 2**retry)
+                continue
             if reply.status not in {429, 500, 502, 503, 504} or retry == self.manifest.retries:
                 return reply
             retry_after = reply.headers.get("retry-after")
@@ -311,6 +321,9 @@ class Crawler:
                             raise CrawlError("redirect crosses document scope")
                     current = target
                     continue
+                if reply.status == 410 and kind == "document":
+                    attempt.status, attempt.reason = "excluded", "HTTP 410 confirmed removal"
+                    return attempt
                 if reply.status != 200:
                     raise CrawlError(f"HTTP {reply.status}")
                 media = reply.headers.get("content-type", "").split(";")[0].strip().lower()

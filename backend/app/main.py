@@ -1,25 +1,35 @@
 import json
 import logging
+import re
 from contextlib import asynccontextmanager
 from time import perf_counter
+from typing import Annotated
 from uuid import uuid4
 
-from fastapi import FastAPI, Request, Response
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
 from starlette.middleware.cors import CORSMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.api import MAX_QUERY_LENGTH, Claim, QueryRequest, QueryResponse, Readiness
+from app.banking import Assessment
+from app.banking import Scope as BankingScope
 from app.config import Settings
+from app.conversation import Sessions, context_question
 from app.db import database_engine
+from app.evolve import SAFETY_LOCK
 from app.g1_query import answer_g1, check_mode, ready_release
-from app.g2_query import answer_g2
+from app.g2_query import answer_g2, values_from_text
 from app.model_adapters import ProviderUnavailable
+from app.operations import operations_router, voice_router
 from app.retrieval import active_release, retrieve
+from app.search import corpus_release
 from app.security import contains_sensitive_data, sanitize
 
 logger = logging.getLogger("uvicorn.error").getChild("compass")
@@ -116,6 +126,7 @@ class RequestBoundary:
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     engine = database_engine(settings)
+    sessions = Sessions()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -123,6 +134,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine.dispose()
 
     app = FastAPI(title="AU Compass", version="0.1.0", lifespan=lifespan)
+    app.include_router(operations_router(engine, settings))
+    app.include_router(voice_router())
     app.add_middleware(RequestBoundary)
     app.add_middleware(
         CORSMiddleware,
@@ -138,9 +151,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, error: HTTPException) -> JSONResponse:
-        response = error_response(
-            request.state.request_id, error.status_code, "http_error", "Request unavailable."
-        )
+        message = error.detail if request.url.path.startswith("/api/v1/admin/") else "Request unavailable."
+        response = error_response(request.state.request_id, error.status_code, "http_error", message)
         if error.headers:
             response.headers.update(error.headers)
         return response
@@ -196,8 +208,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status="ready", mode=settings.provider_mode, database="ready", knowledge_release=release
         )
 
+    def serving_connection():
+        if settings.retrieval_profile != "g3-local":
+            yield None
+            return
+        try:
+            with engine.connect() as connection:
+                connection.execute(text("SELECT pg_advisory_xact_lock_shared(:key)"), {"key": SAFETY_LOCK})
+                yield connection
+        except SQLAlchemyError:
+            raise HTTPException(503, "Knowledge store unavailable") from None
+
     @app.post(QUERY_PATH, response_model=QueryResponse)
-    def query(body: QueryRequest, request: Request) -> QueryResponse | JSONResponse:
+    def query(
+        body: QueryRequest,
+        request: Request,
+        serving: Annotated[Connection | None, Depends(serving_connection)],
+    ) -> QueryResponse | JSONResponse:
         request_id = request.state.request_id
         cleaned = sanitize(body.query)
         if not cleaned or len(cleaned) > MAX_QUERY_LENGTH:
@@ -207,13 +234,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 request_id, 422, "sensitive_input", "Remove sensitive information and try again."
             )
 
+        response_session = body.session_id or uuid4()
+
         def result(status, answer, release=None, citations=(), http_status=200, **extensions):
             claims = extensions.pop(
                 "claims", [Claim(text=citation.excerpt, citation_ids=[citation.id]) for citation in citations]
             )
             payload = QueryResponse(
                 request_id=request_id,
-                session_id=body.session_id or uuid4(),
+                session_id=response_session,
                 status=status,
                 answer=answer,
                 knowledge_release=release,
@@ -227,6 +256,60 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         try:
             check_mode(settings)
+            if settings.retrieval_profile == "g3-local":
+                active = corpus_release(serving, "local")
+                if not active:
+                    return result("unavailable", "The knowledge release is unavailable.", http_status=503)
+                response_session, prior, scope = sessions.get(body.session_id)
+                rewritten, product, language = context_question(
+                    serving, active, cleaned, prior, body.language
+                )
+                suspended = serving.execute(
+                    text("""SELECT DISTINCT v.snapshot->>'product' FROM release_members rm
+                    JOIN source_quarantine q ON q.version_id=rm.source_version_id
+                    JOIN source_versions v ON v.id=q.version_id WHERE rm.release_id=:r"""),
+                    {"r": active},
+                ).scalars()
+                if any(
+                    name
+                    and (
+                        (name == prior and not product)
+                        or re.search(rf"\b{re.escape(name)}\b", cleaned, re.IGNORECASE)
+                    )
+                    for name in suspended
+                ):
+                    return result(
+                        "abstained",
+                        "Information about this product is temporarily unavailable while a source change is reviewed.",
+                        active,
+                        language=language,
+                    )
+                if not rewritten:
+                    return result(
+                        "clarification",
+                        "Which indexed product are you asking about?",
+                        active,
+                        language=language,
+                        clarification="Name the product to continue.",
+                    )
+                stated = values_from_text(cleaned.lower(), body.assessment).model_dump(exclude_none=True)
+                inherited = scope.model_dump(exclude_none=True) if product == prior else {}
+                values = Assessment.model_validate(inherited | stated)
+                release, solution = answer_g2(serving, rewritten, "en", settings, body.intent, values)
+                sessions.remember(
+                    response_session, product, BankingScope(branch=values.branch, channel=values.channel)
+                )
+                return result(
+                    solution.status,
+                    solution.answer,
+                    release,
+                    solution.citations,
+                    claims=solution.claims,
+                    clarification=solution.clarification,
+                    product_matches=solution.matches,
+                    execution_traces=solution.traces,
+                    language=language,
+                )
             if settings.retrieval_profile == "g2-local":
                 with engine.connect() as connection:
                     release, solution = answer_g2(

@@ -38,7 +38,7 @@ _VARIANTS = {
     "eligibility": ("eligibility", "eligible", "qualify"),
 }
 _IN_SCOPE = """
-    FROM release_members rm JOIN releases r ON r.id = rm.release_id
+    FROM serving_release_members rm JOIN releases r ON r.id = rm.release_id
     JOIN source_versions v ON v.id = rm.source_version_id JOIN sources s ON s.id = v.source_id
     JOIN chunks c ON c.source_version_id = v.id JOIN evidence e ON e.chunk_id = c.id
     WHERE rm.release_id = :release AND s.approved_scope = r.corpus
@@ -194,7 +194,7 @@ def similarity(
         connection.execute(
             text("""
         SELECT e.id FROM chunk_embeddings ce JOIN chunks c ON c.id = ce.chunk_id
-        JOIN evidence e ON e.chunk_id = c.id JOIN release_members rm ON rm.source_version_id = c.source_version_id
+        JOIN evidence e ON e.chunk_id = c.id JOIN serving_release_members rm ON rm.source_version_id = c.source_version_id
         JOIN releases r ON r.id = rm.release_id JOIN source_versions v ON v.id = c.source_version_id
         JOIN sources s ON s.id = v.source_id AND s.approved_scope = r.corpus
         WHERE rm.release_id = :release AND ce.model = :model AND ce.dimensions = :dimensions

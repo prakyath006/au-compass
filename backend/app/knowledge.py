@@ -63,6 +63,8 @@ def expand(
             SELECT edge.target_node,i.id,i.payload,i.evidence_id
             FROM knowledge_edges edge JOIN knowledge_items i ON i.id=edge.owner_id AND i.release_id=edge.release_id
             JOIN releases r ON r.id=edge.release_id
+            JOIN evidence ev ON ev.id=i.evidence_id JOIN chunks ck ON ck.id=ev.chunk_id
+            JOIN serving_release_members safe ON safe.release_id=r.id AND safe.source_version_id=ck.source_version_id
             WHERE r.id=:r AND r.active AND edge.source_node=ANY(CAST(:frontier AS text[]))
             AND i.product=ANY(CAST(:products AS text[])) AND i.validation='valid' AND i.approval='approved'
             AND (CAST(:kinds AS text[]) IS NULL OR i.kind=ANY(CAST(:kinds AS text[])))

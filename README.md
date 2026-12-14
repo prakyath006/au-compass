@@ -106,6 +106,30 @@ Try `Compare Juniper Savings and Maple Savings` or `Am I eligible for Juniper Sa
 
 Run `python -m app.compiler compile <candidate-file>` or `python -m app.compiler review <item-id> <approved|rejected|revoked> --reviewer <name> --rationale <reason>` from `backend/` with local database credentials. See the [G2 report](evaluation/reports/g2/REPORT.md) for verification and comparison commands.
 
+## G3 local knowledge operations
+
+In your ignored `.env`, set `COMPASS_PROVIDER_MODE=fixture`, `COMPASS_RETRIEVAL_PROFILE=g3-local`, and `COMPASS_ADMIN_TOKEN` to a locally generated random secret of at least 32 characters. Set `COMPASS_WIDGET_HOSTS=http://127.0.0.1:55179` to permit the integration demo host. Start Compose with both profiles.
+
+```sh
+docker compose --profile app --profile evolve up --build -d --wait
+```
+
+Use a disposable Compose project and free ports for a clean rehearsal. The worker uses the synthetic URL inventory, records refresh attempts and schedules a run at startup and when the latest job reaches 24 hours. Open `http://127.0.0.1:5173/?admin=1` to enter the local administrator token, inspect changes, review exact candidate rules and activate an eligible release. The token stays in browser memory. This local shared credential gives one operations role. A deployed instance needs operator identity, scoped roles, TLS and managed secrets.
+
+From the repository root, make the same secret available as the `COMPASS_ADMIN_TOKEN` environment variable and run `python evaluation/g3_demo.py --base http://127.0.0.1:8000` against a newly seeded database. The `--keep-updated` option pauses before the removal case for browser capture. Run again with `--removal-only` afterwards. The demonstration deliberately quarantines fixture versions as it progresses.
+
+### Widget integration
+
+Serve `frontend/integration` on a separate allowlisted origin with `python -m http.server 55179 --bind 127.0.0.1 --directory frontend/integration`. The example page references the verification frontend on port `55176`. Set the two script origins to `http://127.0.0.1:5173` when using the default Compose ports.
+
+```html
+<script defer src="http://127.0.0.1:5173/widget/v1.js"
+        data-app="http://127.0.0.1:5173/"
+        data-label="Open AU Compass"></script>
+```
+
+The iframe calls `/api/v1` through its own origin by default. For local testing with a separate backend, add `data-api` with the API origin, allow that exact origin in `VITE_COMPASS_WIDGET_API_ORIGINS`, and allow the widget frontend origin in backend CORS. Backend CORS currently accepts explicit loopback origins. In deployed settings, apply `Content-Security-Policy: frame-ancestors` on the widget frontend for the same exact host origins as `COMPASS_WIDGET_HOSTS`. The host CSP should allow the frontend origin in `script-src` and `frame-src`. Delegate microphone access to the frontend origin only when voice is enabled and the browser requires delegation. The widget requires no provider keys or customer login. Admin operations use a separate bearer token. The interface shows network errors, abstentions, and the unavailable transcription state. The host page and iframe communicate through the embed configuration only. Review the [G3 execution report](evaluation/reports/g3/REPORT.md).
+
 ## Collaborating
 
 - Update your local `main` from `origin` before creating a short-lived `feature/...` branch.

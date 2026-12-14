@@ -1,0 +1,614 @@
+import argparse
+import hashlib
+import json
+from collections.abc import Callable
+from pathlib import Path
+from time import sleep
+from uuid import uuid4
+
+from sqlalchemy import text
+
+from app.banking import Assessment, Candidate, Truth, execute
+from app.compiler import compile_candidates, evidence_row, parse_definition, review, validate_candidate
+from app.config import Settings
+from app.content import activate_release_members, ingest_content
+from app.crawl import Crawler
+from app.db import database_engine
+from app.g2_seed import fixture_crawler
+from app.search import corpus_release
+
+SAFETY_LOCK = 7260331
+WORKER_LOCK = 7260332
+SCENARIOS = frozenset(
+    {"original", "baseline", "updated", "formatting", "invalid", "temporary", "timeout", "removed"}
+)
+
+
+class TransitionError(ValueError):
+    pass
+
+
+def audit(conn, action, actor, target):
+    conn.execute(
+        text("INSERT INTO operations_audit(action,actor,target) VALUES (:a,:actor,:target)"),
+        {"a": action, "actor": actor, "target": str(target)},
+    )
+
+
+def enqueue(engine, scenario, trigger="manual") -> str:
+    if scenario not in SCENARIOS:
+        raise TransitionError("Unknown synthetic source scenario")
+    with engine.begin() as conn:
+        job = conn.execute(
+            text("""
+            INSERT INTO refresh_jobs(id,scenario,trigger,state) VALUES (:id,:s,:t,'queued')
+            ON CONFLICT DO NOTHING RETURNING id
+        """),
+            {"id": uuid4(), "s": scenario, "t": trigger},
+        ).scalar_one_or_none()
+        if not job:
+            raise TransitionError("A refresh is already queued or running")
+        audit(conn, "refresh_queued", "scheduler" if trigger == "scheduled" else "local-admin", job)
+    return str(job)
+
+
+def normalized(row):
+    snapshot = row["snapshot"]
+    value = {key: snapshot.get(key) for key in ("title", "product", "context", "sections")}
+    value["effective_date"] = row["effective_date"]
+    return hashlib.sha256(json.dumps(value, default=str, sort_keys=True).encode()).hexdigest()
+
+
+_SOURCES = "SELECT s.canonical_url AS url,v.id,v.content_hash,v.effective_date,v.snapshot FROM source_versions v JOIN sources s ON s.id=v.source_id"
+
+
+def change_impact(conn, active, ingestion):
+    previous = {
+        row["url"]: row
+        for row in conn.execute(
+            text(
+                _SOURCES
+                + """
+        JOIN release_members rm ON rm.source_version_id=v.id WHERE rm.release_id=:r
+    """
+            ),
+            {"r": active},
+        ).mappings()
+    }
+    current = {
+        row["url"]: row
+        for row in conn.execute(
+            text(
+                _SOURCES
+                + """
+        JOIN crawl_attempts a ON a.source_version_id=v.id WHERE a.run_id=:run AND a.status='indexed'
+    """
+            ),
+            {"run": ingestion["run_id"]},
+        ).mappings()
+    }
+    attempts = {
+        row.canonical_url: row.reason
+        for row in conn.execute(
+            text("""
+        SELECT canonical_url,reason FROM crawl_attempts WHERE run_id=:run AND kind='document'
+    """),
+            {"run": ingestion["run_id"]},
+        )
+    }
+    changes, blocked = [], []
+    for url in sorted(previous.keys() | current.keys()):
+        old, new = previous.get(url), current.get(url)
+        old_normal, new_normal = normalized(old) if old else None, normalized(new) if new else None
+        if old and new and old["id"] == new["id"]:
+            continue
+        if not new and not (ingestion["release"] or attempts.get(url) == "HTTP 410 confirmed removal"):
+            continue
+        classification = (
+            "removed"
+            if not new
+            else "added"
+            if not old
+            else "formatting"
+            if old_normal == new_normal
+            else "material"
+        )
+        fields = []
+        if old and new:
+            fields = [
+                key
+                for key in ("title", "product", "context", "sections")
+                if old["snapshot"].get(key) != new["snapshot"].get(key)
+            ]
+            if old["effective_date"] != new["effective_date"]:
+                fields.append("effective_date")
+        changes.append(
+            {
+                "url": url,
+                "kind": classification,
+                "fields": fields,
+                "before": old["content_hash"] if old else None,
+                "after": new["content_hash"] if new else None,
+                "normalized_before": old_normal,
+                "normalized_after": new_normal,
+            }
+        )
+        if old and classification in {"material", "removed"}:
+            blocked.append(old["id"])
+    # Join every impacted evidence, plus graph owners of directly dependent fact nodes. Product-wide
+    # comparisons are recomputed on request; dependent rules are withheld via their own evidence or graph guard.
+    affected = (
+        conn.execute(
+            text("""
+        WITH direct AS (
+            SELECT DISTINCT i.id,i.product,i.kind FROM knowledge_items i JOIN evidence e ON e.id=i.evidence_id
+            JOIN chunks c ON c.id=e.chunk_id WHERE i.release_id=:r AND c.source_version_id=ANY(CAST(:ids AS bigint[]))
+        ) SELECT * FROM direct
+        UNION SELECT i.id,i.product,i.kind FROM direct d JOIN knowledge_edges g ON g.release_id=:r
+          AND g.target_node='item:'||d.id AND g.relation='DEPENDS_ON_FACT'
+        JOIN knowledge_items i ON i.release_id=:r AND g.source_node='item:'||i.id
+        ORDER BY id
+    """),
+            {"r": active, "ids": blocked},
+        )
+        .mappings()
+        .all()
+    )
+    if blocked:
+        # Conservatively invalidate evidence versions for dependants as well, preserving unrelated products.
+        related = conn.execute(
+            text("""
+            SELECT DISTINCT c.source_version_id FROM knowledge_items i JOIN evidence e ON i.evidence_id=e.id
+            JOIN chunks c ON c.id=e.chunk_id WHERE i.release_id=:r AND i.id=ANY(CAST(:ids AS text[]))
+        """),
+            {"r": active, "ids": [row["id"] for row in affected]},
+        ).scalars()
+        blocked = sorted(set(blocked) | set(related))
+        conn.execute(
+            text("""
+            INSERT INTO source_quarantine(version_id,reason) SELECT unnest(CAST(:ids AS bigint[])), 'confirmed source change'
+            ON CONFLICT DO NOTHING
+        """),
+            {"ids": blocked},
+        )
+    return {"changes": changes, "affected": [dict(row) for row in affected], "quarantined_versions": blocked}
+
+
+def copy_unchanged(conn, base, candidate):
+    conn.execute(
+        text("""
+        INSERT INTO knowledge_products SELECT :new,product,category FROM knowledge_products WHERE release_id=:base
+        ON CONFLICT DO NOTHING
+    """),
+        {"base": base, "new": candidate},
+    )
+    conn.execute(
+        text("""
+        INSERT INTO knowledge_items(release_id,id,product,kind,payload,evidence_id,validation,approval,validation_reason)
+        SELECT :new,i.id,i.product,i.kind,i.payload,i.evidence_id,i.validation,i.approval,i.validation_reason
+        FROM knowledge_items i JOIN evidence e ON i.evidence_id=e.id JOIN chunks c ON c.id=e.chunk_id
+        JOIN serving_release_members rm ON rm.source_version_id=c.source_version_id AND rm.release_id=:new
+        WHERE i.release_id=:base ON CONFLICT DO NOTHING
+    """),
+        {"base": base, "new": candidate},
+    )
+    conn.execute(
+        text("""
+        INSERT INTO knowledge_reviews(release_id,item_id,decision,reviewer,rationale,reviewed_at)
+        SELECT :new,r.item_id,r.decision,r.reviewer,r.rationale,r.reviewed_at FROM knowledge_reviews r
+        JOIN knowledge_items i ON i.release_id=:new AND i.id=r.item_id WHERE r.release_id=:base
+    """),
+        {"base": base, "new": candidate},
+    )
+    conn.execute(
+        text("""
+        INSERT INTO knowledge_edges SELECT :new,g.source_node,g.target_node,g.relation,g.owner_id
+        FROM knowledge_edges g JOIN knowledge_items n ON n.release_id=:new AND n.id=g.owner_id
+        WHERE g.release_id=:base ON CONFLICT DO NOTHING
+    """),
+        {"base": base, "new": candidate},
+    )
+
+
+def derive_candidates(conn, base, candidate):
+    rows = (
+        conn.execute(
+            text("""
+        SELECT DISTINCT kp.product,kp.category,i.kind,i.payload->>'locator' AS locator,s.canonical_url AS url
+        FROM knowledge_items i JOIN knowledge_products kp ON kp.release_id=i.release_id AND kp.product=i.product
+        JOIN evidence e ON e.id=i.evidence_id JOIN chunks old ON old.id=e.chunk_id
+        JOIN source_versions v ON v.id=old.source_version_id JOIN sources s ON s.id=v.source_id
+        WHERE i.release_id=:base AND NOT EXISTS (SELECT 1 FROM knowledge_items n WHERE n.release_id=:new AND n.id=i.id)
+    """),
+            {"base": base, "new": candidate},
+        )
+        .mappings()
+        .all()
+    )
+    candidates, missing = [], []
+    for item in rows:
+        found = evidence_row(conn, candidate, url=item["url"], locator=item["locator"], staged=True)
+        if not found:
+            present = conn.execute(
+                text("""SELECT 1 FROM release_members rm JOIN source_versions v ON v.id=rm.source_version_id
+                JOIN sources s ON s.id=v.source_id WHERE rm.release_id=:r AND s.canonical_url=:u"""),
+                {"r": candidate, "u": item["url"]},
+            ).scalar_one_or_none()
+            if present:
+                missing.append(item["locator"])
+            continue
+        try:
+            definition = parse_definition(found["body"], item["kind"], found["effective_date"])
+        except ValueError:
+            definition = None
+        if definition is None:
+            missing.append(item["locator"])
+            continue
+        candidates.append(
+            Candidate(
+                product=item["product"],
+                category=item["category"],
+                source_url=item["url"],
+                locator=item["locator"],
+                definition=definition,
+                extraction="deterministic",
+            )
+        )
+    return candidates, missing
+
+
+def check_regressions(conn, candidate, scenario, compiled, missing):
+    checks = [
+        {
+            "name": "changed definitions retain exact evidence and valid scope/units",
+            "passed": not missing and all(row["status"] == "valid" for row in compiled),
+            "details": missing,
+        }
+    ]
+    rows = (
+        conn.execute(
+            text("""
+        SELECT id, payload,evidence_id FROM knowledge_items WHERE release_id=:r AND validation='valid'
+    """),
+            {"r": candidate},
+        )
+        .mappings()
+        .all()
+    )
+    by_product = {}
+    for row in rows:
+        typed = Candidate.model_validate(row["payload"])
+        evidence = evidence_row(conn, candidate, evidence_id=row["evidence_id"], staged=True)
+        if validate_candidate(typed, evidence):
+            checks.append({"name": "exact provenance: " + typed.locator, "passed": False})
+        by_product[typed.product, typed.definition.kind] = (row, typed)
+    checks.append(
+        {
+            "name": "unaffected Maple balance",
+            "passed": (record := by_product.get(("maple savings", "balance"))) is not None
+            and record[1].definition.value.amount == 1200,
+        }
+    )
+    if scenario in {"baseline", "updated"}:
+        threshold = {"baseline": 5000, "updated": 10000}[scenario]
+        rule = by_product.get(("juniper savings", "eligibility"))
+        balance = by_product.get(("juniper savings", "balance"))
+        fee = by_product.get(("juniper savings", "fee"))
+        checks.append(
+            {
+                "name": "independent synthetic threshold",
+                "passed": bool(balance and balance[1].definition.value.amount == threshold),
+            }
+        )
+        root = {
+            "branch": "urban",
+            "channel": "online",
+            "age": 18,
+            "existing_customer": True,
+            "customer_category": "standard",
+            "fixed_deposit": "0",
+        }
+        for name, overrides, desired in [
+            ("inclusive boundary", {"monthly_balance": threshold}, Truth.TRUE),
+            ("below threshold", {"monthly_balance": threshold - 1}, Truth.FALSE),
+            ("alternative deposit", {"monthly_balance": 0, "fixed_deposit": "20000"}, Truth.TRUE),
+            ("salary exception", {"monthly_balance": 0, "customer_category": "salary"}, Truth.TRUE),
+            ("wrong branch withheld", {"monthly_balance": threshold, "branch": "rural"}, Truth.UNKNOWN),
+        ]:
+            observed = (
+                execute(
+                    rule[0]["id"],
+                    rule[1].product,
+                    rule[1].definition,
+                    Assessment(**(root | overrides)),
+                    candidate,
+                    str(rule[0]["evidence_id"]),
+                )
+                if rule
+                else None
+            )
+            checks.append({"name": name, "passed": bool(observed and observed.outcome == desired)})
+        computed = (
+            execute(
+                fee[0]["id"],
+                fee[1].product,
+                fee[1].definition,
+                Assessment(**(root | {"monthly_balance": 0})),
+                candidate,
+                str(fee[0]["evidence_id"]),
+            )
+            if fee
+            else None
+        )
+        checks.append(
+            {
+                "name": "fee uses matching threshold and INR cap",
+                "passed": bool(
+                    computed and fee[1].definition.fee.threshold == threshold and computed.amount == 80
+                ),
+            }
+        )
+    return checks
+
+
+def quarantine_overlap(conn, release):
+    rows = conn.execute(
+        text("""
+        SELECT qv.snapshot AS old_snapshot,qv.effective_date AS old_date,v.snapshot,v.effective_date
+        FROM release_members rm JOIN source_versions v ON v.id=rm.source_version_id
+        JOIN source_versions qv ON qv.source_id=v.source_id JOIN source_quarantine q ON q.version_id=qv.id
+        WHERE rm.release_id=:r
+    """),
+        {"r": release},
+    ).mappings()
+    return any(
+        normalized(row) == normalized({"snapshot": row["old_snapshot"], "effective_date": row["old_date"]})
+        for row in rows
+    )
+
+
+def stage(conn, base, candidate, scenario):
+    if conn.execute(
+        text("SELECT 1 FROM release_lifecycle WHERE release_id=:r"), {"r": candidate}
+    ).scalar_one_or_none():
+        return []
+    conn.execute(
+        text(
+            "INSERT INTO release_lifecycle(release_id,parent_id,state,scenario) VALUES (:r,:base,'candidate',:s)"
+        ),
+        {"r": candidate, "base": base, "s": scenario},
+    )
+    conn.execute(
+        text("UPDATE release_lifecycle SET state='validating' WHERE release_id=:r"), {"r": candidate}
+    )
+    copy_unchanged(conn, base, candidate)
+    candidates, missing = derive_candidates(conn, base, candidate)
+    compiled = compile_candidates(conn, candidate, candidates, staged=True)
+    checks = check_regressions(conn, candidate, scenario, compiled, missing)
+    checks.append(
+        {
+            "name": "candidate cannot revive quarantined knowledge",
+            "passed": not quarantine_overlap(conn, candidate),
+        }
+    )
+    ids = [row["id"] for row in compiled if row["status"] == "valid" and row["approval"] == "pending"]
+    conn.execute(
+        text("""
+        UPDATE release_lifecycle SET state=:state,checks=CAST(:checks AS jsonb),required_reviews=CAST(:ids AS text[])
+        WHERE release_id=:r AND state='validating'
+    """),
+        {
+            "r": candidate,
+            "ids": ids,
+            "checks": json.dumps(checks),
+            "state": "pending_approval" if all(c["passed"] for c in checks) else "quarantined",
+        },
+    )
+    return structured_changes(conn, base, candidate)
+
+
+def structured_changes(conn, base, candidate):
+    definitions = {}
+    for label, release in (("before", base), ("after", candidate)):
+        definitions[label] = {
+            (row.product, row.kind, row.locator): row.definition
+            for row in conn.execute(
+                text("""
+                SELECT product,kind,payload->>'locator' AS locator,payload->'definition' AS definition
+                FROM knowledge_items WHERE release_id=:r AND validation='valid'
+            """),
+                {"r": release},
+            )
+        }
+    previous, next_values = definitions["before"], definitions["after"]
+    return [
+        {
+            "product": key[0],
+            "kind": key[1],
+            "locator": key[2],
+            "before": previous.get(key),
+            "after": next_values.get(key),
+        }
+        for key in sorted(previous.keys() | next_values.keys())
+        if previous.get(key) != next_values.get(key)
+    ]
+
+
+def work_once(engine, supply: Callable[[str], Crawler]):
+    with engine.connect() as worker:
+        if not worker.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": WORKER_LOCK}).scalar_one():
+            return None
+        worker.commit()
+        identifier = None
+        try:
+            with worker.begin():
+                worker.execute(
+                    text("UPDATE refresh_jobs SET state='queued',started_at=NULL WHERE state='running'")
+                )
+                job = worker.execute(
+                    text("""SELECT id,scenario FROM refresh_jobs WHERE state='queued'
+                    ORDER BY created_at LIMIT 1 FOR UPDATE""")
+                ).one_or_none()
+                if not job:
+                    return None
+                identifier = job.id
+                worker.execute(
+                    text("UPDATE refresh_jobs SET state='running',started_at=now() WHERE id=:id"),
+                    {"id": identifier},
+                )
+            crawler = supply(job.scenario)
+            if crawler.manifest.corpus != "local":
+                raise TransitionError("Only the local fixture adapter is enabled")
+            ingestion = ingest_content(engine, crawler.manifest, crawler, stage_only=True)
+            candidate = ingestion["release"]
+            with worker.begin():
+                worker.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SAFETY_LOCK})
+                active = corpus_release(worker, "local")
+                if not active:
+                    raise TransitionError("An initial local release must be seeded")
+                worker.execute(
+                    text("""INSERT INTO release_lifecycle(release_id,state,scenario)
+                    VALUES (:r,'active','original') ON CONFLICT DO NOTHING"""),
+                    {"r": active},
+                )
+                impact = change_impact(worker, active, ingestion)
+                if candidate == active or not any(c["kind"] != "formatting" for c in impact["changes"]):
+                    candidate = None
+                worker.execute(
+                    text("""
+                    UPDATE refresh_jobs SET crawl_run=:run,candidate=:r,impact=CAST(:impact AS jsonb) WHERE id=:id
+                """),
+                    {
+                        "id": identifier,
+                        "run": ingestion["run_id"],
+                        "r": candidate,
+                        "impact": json.dumps(impact),
+                    },
+                )
+            # Confirmed quarantine commits before compilation, even if compilation subsequently fails.
+            with worker.begin():
+                worker.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SAFETY_LOCK})
+                if candidate:
+                    impact["structured_changes"] = stage(worker, active, candidate, job.scenario)
+                    impact["affected_comparison_products"] = sorted(
+                        {item["product"] for item in impact["affected"]}
+                    )
+                    impact["response_cache"] = (
+                        "none; each response is pinned and checked against current quarantine"
+                    )
+                    worker.execute(
+                        text("UPDATE refresh_jobs SET impact=CAST(:impact AS jsonb) WHERE id=:id"),
+                        {"impact": json.dumps(impact), "id": identifier},
+                    )
+                worker.execute(
+                    text("UPDATE refresh_jobs SET state=:state,finished_at=now() WHERE id=:id"),
+                    {"id": identifier, "state": "complete" if ingestion["release"] else "failed"},
+                )
+                audit(worker, "refresh_finished", "worker", identifier)
+            return str(identifier)
+        except Exception as error:
+            if identifier:
+                with worker.begin():
+                    worker.execute(
+                        text("""UPDATE refresh_jobs SET state='failed',finished_at=now(),fatal_reason=:error
+                        WHERE id=:id"""),
+                        {"id": identifier, "error": type(error).__name__},
+                    )
+                return str(identifier)
+            raise
+        finally:
+            worker.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": WORKER_LOCK})
+            worker.commit()
+
+
+def review_item(engine, release, item, decision, rationale):
+    with engine.begin() as conn:
+        conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SAFETY_LOCK})
+        state = conn.execute(
+            text("SELECT state,required_reviews FROM release_lifecycle WHERE release_id=:r FOR UPDATE"),
+            {"r": release},
+        ).one_or_none()
+        if not state or state.state != "pending_approval" or item not in state.required_reviews:
+            raise TransitionError("Review is not available for the exact candidate item")
+        try:
+            review(conn, release, item, decision, "local-admin", rationale, staged=True)
+        except ValueError as error:
+            raise TransitionError(str(error)) from None
+        audit(conn, "item_" + decision, "local-admin", item)
+        if decision == "rejected":
+            conn.execute(
+                text("UPDATE release_lifecycle SET state='quarantined' WHERE release_id=:r"), {"r": release}
+            )
+
+
+def activate(engine, release, *, rollback=False):
+    with engine.begin() as conn:
+        conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SAFETY_LOCK})
+        current = corpus_release(conn, "local")
+        target = (
+            conn.execute(
+                text("SELECT * FROM release_lifecycle WHERE release_id=:r FOR UPDATE"), {"r": release}
+            )
+            .mappings()
+            .one_or_none()
+        )
+        expected = "superseded" if rollback else "pending_approval"
+        if not target or target["state"] != expected or (not rollback and target["parent_id"] != current):
+            raise TransitionError("Invalid or stale release transition")
+        if quarantine_overlap(conn, release):
+            raise TransitionError("Release contains confirmed obsolete evidence")
+        if not rollback and (not target["checks"] or not all(check["passed"] for check in target["checks"])):
+            raise TransitionError("Mandatory validation did not pass")
+        unapproved = conn.execute(
+            text("""SELECT id FROM unnest(CAST(:ids AS text[])) id WHERE NOT EXISTS
+            (SELECT 1 FROM knowledge_items i WHERE i.release_id=:r AND i.id=id.id
+             AND i.validation='valid' AND i.approval='approved') LIMIT 1"""),
+            {"r": release, "ids": target["required_reviews"]},
+        ).scalar_one_or_none()
+        if unapproved:
+            raise TransitionError("Required approvals are missing")
+        activate_release_members(conn, "local", release)
+        conn.execute(
+            text("UPDATE release_lifecycle SET state='superseded' WHERE release_id=:id"), {"id": current}
+        )
+        conn.execute(
+            text("UPDATE release_lifecycle SET state='active' WHERE release_id=:id"), {"id": release}
+        )
+        audit(conn, "rolled_back" if rollback else "activated", "local-admin", release)
+
+
+def schedule(engine, interval=86400):
+    with engine.connect() as conn:
+        last = conn.execute(
+            text("""SELECT scenario, created_at > now()-:seconds * INTERVAL '1 second' AS fresh
+            FROM refresh_jobs ORDER BY created_at DESC LIMIT 1"""),
+            {"seconds": interval},
+        ).one_or_none()
+    if last is None or not last.fresh:
+        try:
+            return enqueue(engine, last.scenario if last else "original", "scheduled")
+        except TransitionError:
+            return None
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run the local synthetic refresh worker")
+    parser.add_argument("fixtures", type=Path)
+    parser.add_argument("--once", action="store_true")
+    parser.add_argument("--interval", type=int, default=86400, choices=range(1, 86401), metavar="1..86400")
+    args = parser.parse_args()
+    engine = database_engine(Settings())
+    try:
+        while True:
+            schedule(engine, args.interval)
+            work_once(engine, lambda scenario: fixture_crawler(args.fixtures, scenario))
+            if args.once:
+                break
+            sleep(min(2, args.interval))
+    finally:
+        engine.dispose()
+
+
+if __name__ == "__main__":
+    main()

@@ -54,7 +54,7 @@ class QueryResponse(BaseModel):
     session_id: UUID
     status: Literal["answered", "clarification", "partial", "abstained", "escalated", "unavailable"]
     answer: str
-    language: Literal["en"] = "en"
+    language: Literal["en", "hi", "hinglish"] = "en"
     citations: list[Citation] = Field(default_factory=list)
     claims: list[Claim] = Field(default_factory=list)
     clarification: str | None = None

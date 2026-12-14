@@ -11,13 +11,14 @@ from app.config import Settings
 from app.content import ingest_content
 from app.crawl import Crawler, FixtureTransport, Manifest
 from app.db import database_engine
+from app.search import corpus_release
 
 
 def load(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def seed(engine, root: Path, *, review_file: Path | None = None) -> dict:
+def fixture_crawler(root: Path, scenario: str = "original") -> Crawler:
     manifest_data = load(root / "g1" / "manifest.json")
     catalog = load(root / "g2" / "catalog.json")
     responses = load(root / "g1" / "responses.json")
@@ -33,9 +34,19 @@ def seed(engine, root: Path, *, review_file: Path | None = None) -> dict:
             "headers": {"content-type": "text/html"},
         }
     manifest = Manifest.model_validate(manifest_data)
-    result = ingest_content(
-        engine, manifest, Crawler(manifest, FixtureTransport(root, manifest.max_bytes, responses))
-    )
+    juniper = "https://banking.example.invalid/products/juniper/terms"
+    if scenario in {"baseline", "updated", "invalid", "formatting"}:
+        responses[juniper]["file"] = f"g3/{scenario}.html"
+    if scenario in {"removed", "temporary"}:
+        responses[juniper] = {"status": 410 if scenario == "removed" else 503}
+    if scenario == "timeout":
+        responses[juniper] = {"timeout": True}
+    return Crawler(manifest, FixtureTransport(root, manifest.max_bytes, responses))
+
+
+def seed(engine, root: Path, *, review_file: Path | None = None) -> dict:
+    crawler = fixture_crawler(root)
+    result = ingest_content(engine, crawler.manifest, crawler)
     release = result["release"]
     if not release or not release.startswith("local-"):
         raise ValueError("Synthetic release did not publish")
@@ -77,9 +88,14 @@ def main():
     parser = argparse.ArgumentParser(description="Ingest and compile the G2 synthetic baseline")
     parser.add_argument("fixtures", type=Path)
     parser.add_argument("--review-file", type=Path)
+    parser.add_argument("--bootstrap-only", action="store_true")
     args = parser.parse_args()
     engine = database_engine(Settings())
     try:
+        if args.bootstrap_only:
+            with engine.connect() as connection:
+                if corpus_release(connection, "local"):
+                    return
         print(json.dumps(seed(engine, args.fixtures, review_file=args.review_file)))
     finally:
         engine.dispose()

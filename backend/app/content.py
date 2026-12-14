@@ -29,7 +29,7 @@ def audit_url(url: str) -> str:
     return "url-sha256:" + hashlib.sha256(url.encode()).hexdigest()
 
 
-def ingest_content(engine: Engine, manifest: Manifest, crawler: Crawler) -> dict:
+def ingest_content(engine: Engine, manifest: Manifest, crawler: Crawler, *, stage_only: bool = False) -> dict:
     attempts, urls = crawler.discover()
     run_id = uuid4()
     parsed: dict[str, tuple[ParsedDocument, str, int]] = {}
@@ -175,18 +175,8 @@ def ingest_content(engine: Engine, manifest: Manifest, crawler: Crawler) -> dict
                 """),
                     [{"id": release, "version": version} for version in versions.values()],
                 )
-            connection.execute(
-                text("""
-                UPDATE releases SET active = false WHERE corpus = :corpus AND active AND id <> :id
-            """),
-                {"corpus": manifest.corpus, "id": release},
-            )
-            connection.execute(
-                text("""
-                UPDATE releases SET active = true, activated_at = COALESCE(activated_at, CURRENT_TIMESTAMP) WHERE id = :id
-            """),
-                {"id": release},
-            )
+            if not stage_only:
+                activate_release_members(connection, manifest.corpus, release)
         connection.execute(
             text("""
             INSERT INTO crawl_runs (id, corpus, manifest_hash, release_id) VALUES (:id, :corpus, :hash, :release)
@@ -222,6 +212,17 @@ def ingest_content(engine: Engine, manifest: Manifest, crawler: Crawler) -> dict
         "sources": len(versions),
         "chunks": sum(len(parsed[url][0].sections) for url in versions),
     }
+
+
+def activate_release_members(connection, corpus: str, release: str) -> None:
+    connection.execute(
+        text("UPDATE releases SET active=false WHERE corpus=:corpus AND active AND id<>:id"),
+        {"corpus": corpus, "id": release},
+    )
+    connection.execute(
+        text("UPDATE releases SET active=true, activated_at=COALESCE(activated_at, now()) WHERE id=:id"),
+        {"id": release},
+    )
 
 
 def main() -> None:

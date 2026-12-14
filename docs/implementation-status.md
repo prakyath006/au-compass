@@ -22,4 +22,10 @@ The synthetic path uses sitemap discovery, scoped crawling, structural extractio
 
 ## G2 locally verified and externally blocked
 
-The synthetic Compose profile compiles candidates, applies explicit fixture reviews, traverses a bounded PostgreSQL graph, evaluates approved rules and verifies claims against the active release. It returns documented eligibility conditions, decimal fees, product comparisons and applicable clarification. Live structured extraction and authorised banking accuracy remain blocked. See the [G2 report](../evaluation/reports/g2/REPORT.md). Evolve's full release workflow and G3 work have not started.
+The synthetic Compose profile compiles candidates, applies explicit fixture reviews, traverses a bounded PostgreSQL graph, evaluates approved rules and verifies claims against the active release. It returns documented eligibility conditions, decimal fees, product comparisons and applicable clarification. Live structured extraction and authorised banking accuracy remain blocked. See the [G2 report](../evaluation/reports/g2/REPORT.md).
+
+## G3 synthetic release operations and customer experience
+
+The G3 Compose profile runs a PostgreSQL-backed refresh worker and an authenticated operations dashboard. Confirmed changes suspend obsolete source versions across retrieval and structured execution until an evidence-specific candidate passes deterministic checks, review and atomic activation. The customer interface adds bounded product context, localized controls, explicit voice capture and a versioned embeddable widget.
+
+The approved full-corpus inventory, production refresh service, approved interpretation and transcription providers, bank escalation destinations, financial sign-off and live evaluation remain dependencies. See the [G3 report](../evaluation/reports/g3/REPORT.md) for execution evidence, scope limits and the readiness decision.

@@ -95,15 +95,15 @@ def parse_definition(excerpt: str, kind: str, effective_date: date | None) -> De
 _EVIDENCE = """
     SELECT e.id, c.product, c.body, c.locator, c.attribute, s.canonical_url,
            v.content_hash, v.fetched_at, v.effective_date, v.snapshot, r.corpus
-    FROM releases r JOIN release_members rm ON rm.release_id=r.id
+    FROM releases r JOIN serving_release_members rm ON rm.release_id=r.id
     JOIN source_versions v ON v.id=rm.source_version_id
     JOIN sources s ON s.id=v.source_id AND s.approved_scope=r.corpus
     JOIN chunks c ON c.source_version_id=v.id JOIN evidence e ON e.chunk_id=c.id
-    WHERE r.id=:release AND r.active
+    WHERE r.id=:release AND (r.active OR :staged)
 """
 
 
-def evidence_row(connection, release, *, evidence_id=None, url=None, locator=None):
+def evidence_row(connection, release, *, evidence_id=None, url=None, locator=None, staged=False):
     return (
         connection.execute(
             text(
@@ -113,7 +113,7 @@ def evidence_row(connection, release, *, evidence_id=None, url=None, locator=Non
         OR (CAST(:id AS bigint) IS NULL AND s.canonical_url=:url AND c.locator=:locator))
     """
             ),
-            {"release": release, "id": evidence_id, "url": url, "locator": locator},
+            {"release": release, "id": evidence_id, "url": url, "locator": locator, "staged": staged},
         )
         .mappings()
         .one_or_none()
@@ -163,15 +163,18 @@ def in_effect(effective_date: date | None) -> bool:
     return effective_date is None or effective_date <= datetime.now(UTC).date()
 
 
-def compile_candidates(connection, release: str, candidates: list[Candidate]) -> list[dict]:
+def compile_candidates(connection, release: str, candidates: list[Candidate], *, staged=False) -> list[dict]:
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": "g2:" + release})
     if not connection.execute(
-        text("SELECT 1 FROM releases WHERE id=:r AND active AND corpus='local' FOR SHARE"), {"r": release}
+        text("SELECT 1 FROM releases WHERE id=:r AND (active OR :staged) AND corpus='local' FOR SHARE"),
+        {"r": release, "staged": staged},
     ).scalar_one_or_none():
         raise ValueError("G2 compilation requires an active local source release")
     results = []
     for candidate in candidates:
-        evidence = evidence_row(connection, release, url=candidate.source_url, locator=candidate.locator)
+        evidence = evidence_row(
+            connection, release, url=candidate.source_url, locator=candidate.locator, staged=staged
+        )
         reason = validate_candidate(candidate, evidence)
         if not evidence or candidate.product != evidence["product"]:
             results.append({"id": None, "status": "invalid", "reason": reason})
@@ -330,7 +333,7 @@ def write_dependencies(connection, release):
     )
 
 
-def review(connection, release, identifier, decision, reviewer, rationale):
+def review(connection, release, identifier, decision, reviewer, rationale, *, staged=False):
     if decision not in {"approved", "rejected", "revoked"} or not reviewer.strip() or not rationale.strip():
         raise ValueError("Explicit reviewer, rationale and decision required")
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": "g2:" + release})
@@ -338,9 +341,9 @@ def review(connection, release, identifier, decision, reviewer, rationale):
         connection.execute(
             text("""
         SELECT i.* FROM knowledge_items i JOIN releases r ON r.id=i.release_id
-        WHERE r.id=:r AND r.active AND r.corpus='local' AND i.id=:id FOR UPDATE OF i
+        WHERE r.id=:r AND (r.active OR :staged) AND r.corpus='local' AND i.id=:id FOR UPDATE OF i
     """),
-            {"r": release, "id": identifier},
+            {"r": release, "id": identifier, "staged": staged},
         )
         .mappings()
         .one_or_none()
@@ -355,7 +358,7 @@ def review(connection, release, identifier, decision, reviewer, rationale):
         row["validation"] != "valid"
         or validate_candidate(
             Candidate.model_validate(row["payload"]),
-            evidence_row(connection, release, evidence_id=row["evidence_id"]),
+            evidence_row(connection, release, evidence_id=row["evidence_id"], staged=staged),
         )
     ):
         raise ValueError("Only revalidated, undisputed knowledge can be approved")

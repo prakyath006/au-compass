@@ -41,6 +41,8 @@ def test_initial_release_is_idempotent_and_sealed(engine):
         assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() in {
             "0001_g0",
             "0002_g1",
+            "0003_g2",
+            "0004_g3",
         }
         counts = connection.execute(
             text("""

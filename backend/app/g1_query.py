@@ -10,6 +10,7 @@ def check_mode(settings):
         "g1-local": {"fixture"},
         "g1-approved": {"deterministic-only", "live"},
         "g2-local": {"fixture"},
+        "g3-local": {"fixture"},
     }
     if settings.provider_mode not in permitted[settings.retrieval_profile]:
         raise ProviderUnavailable("provider mode is incompatible with the selected corpus")
@@ -21,7 +22,7 @@ def ready_release(connection, settings):
     release = corpus_release(connection, settings.retrieval_profile.split("-", 1)[1])
     if (
         release
-        and settings.retrieval_profile == "g2-local"
+        and settings.retrieval_profile in {"g2-local", "g3-local"}
         and not connection.execute(
             text("""SELECT EXISTS (SELECT 1 FROM knowledge_items WHERE release_id=:release
                AND validation='valid' AND approval='approved')"""),

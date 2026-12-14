@@ -22,6 +22,7 @@ services:
       COMPASS_DATABASE_URL: postgresql+psycopg://compass:${POSTGRES_PASSWORD:?Set a local password in .env}@db:5432/compass
       COMPASS_PROVIDER_MODE: ${COMPASS_PROVIDER_MODE:?Set the provider mode in .env}
       COMPASS_RETRIEVAL_PROFILE: ${COMPASS_RETRIEVAL_PROFILE:-g0}
+      COMPASS_ADMIN_TOKEN: ${COMPASS_ADMIN_TOKEN:-}
     command:
       - sh
       - -ec
@@ -30,6 +31,9 @@ services:
         python -m app.ingestion /fixtures/synthetic
         if [ "$$COMPASS_RETRIEVAL_PROFILE" = "g2-local" ]; then
           python -m app.g2_seed /fixtures --review-file /fixtures/g2/reviews.json
+        fi
+        if [ "$$COMPASS_RETRIEVAL_PROFILE" = "g3-local" ]; then
+          python -m app.g2_seed /fixtures --review-file /fixtures/g2/reviews.json --bootstrap-only
         fi
     volumes:
       - ./fixtures:/fixtures:ro
@@ -52,11 +56,24 @@ services:
     build: ./frontend
     environment:
       COMPASS_BACKEND_ORIGIN: http://backend:8000
+      COMPASS_WIDGET_HOSTS: ${COMPASS_WIDGET_HOSTS:-}
+      VITE_COMPASS_WIDGET_API_ORIGINS: ${VITE_COMPASS_WIDGET_API_ORIGINS:-}
     ports:
       - "127.0.0.1:5173:5173"
     depends_on:
       backend:
         condition: service_started
+
+  worker:
+    profiles: [evolve]
+    build: ./backend
+    environment: *backend_env
+    command: ["python", "-m", "app.evolve", "/fixtures"]
+    volumes:
+      - ./fixtures:/fixtures:ro
+    depends_on:
+      initialise:
+        condition: service_completed_successfully
 
 volumes:
   pgdata:
