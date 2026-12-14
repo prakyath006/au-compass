@@ -74,7 +74,7 @@ def _maybe_trim_feedback(conn: Connection, *, max_rows: int = 10_000) -> None:
     global _token_writes
     with _TOKEN_CLEANUP_LOCK:
         _token_writes += 1
-        should_sweep = _token_writes % 64 == 0
+        should_sweep = _token_writes % 16 == 0
     if not should_sweep:
         return
     if not conn.execute(text("SELECT pg_try_advisory_xact_lock(7260337)")).scalar_one():
@@ -539,7 +539,7 @@ def feedback_analytics_summary(
         "helpful_rate": round(helpful / submitted, 4) if submitted else None,
         "denominators": {
             "helpful_rate": "submitted_feedback_only",
-            "feedback_response_rate": "completed_answers",
+            "feedback_response_rate": "completed_answers (answered + partial)",
         },
         "reasons": [{"reason": r["reason"], "count": int(r["count"])} for r in reason_rows],
         "by_release": [

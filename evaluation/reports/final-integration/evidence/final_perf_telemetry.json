@@ -1,0 +1,105 @@
+{
+  "telemetry": {
+    "window_15m": {
+      "window_minutes": 15,
+      "scope": "deployment_aggregate",
+      "reporting_workers": 2,
+      "requests_total": 1437,
+      "status_distribution": {
+        "2xx": 1189,
+        "4xx": 248,
+        "5xx": 0,
+        "429": 248,
+        "503": 0
+      },
+      "outcomes": {
+        "answered": 996,
+        "clarification": 0,
+        "abstained": 193,
+        "unavailable": 0,
+        "sensitive_rejected": 0,
+        "admission_rejected": 248,
+        "admission_timeout": 0
+      },
+      "provider": {
+        "failures": 0,
+        "overlapping_with_5xx": 0,
+        "independent_failures": 0,
+        "retries": 0,
+        "avg_model_ms": 0.0
+      },
+      "latency": {
+        "avg_request_ms": 234.24,
+        "max_request_ms": 3025,
+        "avg_retrieval_ms": 33.84,
+        "avg_rule_ms": 29.91
+      },
+      "database_pool": {
+        "checkouts": 1189,
+        "avg_wait_ms": 65.347,
+        "max_wait_ms": 2784.496,
+        "timeouts": 0
+      }
+    },
+    "window_60m": {
+      "window_minutes": 60,
+      "scope": "deployment_aggregate",
+      "reporting_workers": 2,
+      "requests_total": 1437,
+      "status_distribution": {
+        "2xx": 1189,
+        "4xx": 248,
+        "5xx": 0,
+        "429": 248,
+        "503": 0
+      },
+      "outcomes": {
+        "answered": 996,
+        "clarification": 0,
+        "abstained": 193,
+        "unavailable": 0,
+        "sensitive_rejected": 0,
+        "admission_rejected": 248,
+        "admission_timeout": 0
+      },
+      "provider": {
+        "failures": 0,
+        "overlapping_with_5xx": 0,
+        "independent_failures": 0,
+        "retries": 0,
+        "avg_model_ms": 0.0
+      },
+      "latency": {
+        "avg_request_ms": 234.24,
+        "max_request_ms": 3025,
+        "avg_retrieval_ms": 33.84,
+        "avg_rule_ms": 29.91
+      },
+      "database_pool": {
+        "checkouts": 1189,
+        "avg_wait_ms": 65.347,
+        "max_wait_ms": 2784.496,
+        "timeouts": 0
+      }
+    },
+    "completeness": {
+      "dropped_buckets": 0,
+      "dropped_gap_buckets": 0,
+      "dropped_usage_events": 0,
+      "telemetry_incomplete": false
+    }
+  },
+  "corpus_health": {
+    "status": "healthy",
+    "active_release": "local-777fd39b5b976db21f03ddeb124578ac67cd9fc7d0e8dc846042182372fbe12b",
+    "indexed_sources": 9,
+    "stale_sources": 0,
+    "quarantined_sources": 0,
+    "failed_attempts": 0,
+    "http_403_count": 0,
+    "http_429_count": 0,
+    "excluded_count": 2,
+    "pending_reviews": 0
+  },
+  "alerts": []
+}

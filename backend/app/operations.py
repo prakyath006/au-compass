@@ -117,10 +117,25 @@ def operations_router(engine, settings, *, telemetry=None):
                     run=next((job["crawl_run"] for job in jobs if job["crawl_run"]), None),
                 )
                 health = corpus_operations_health(conn, corpus, active, settings)
+                dropped = telemetry.dropped_metrics() if telemetry is not None else None
                 tel_15m = telemetry_window(conn, corpus, 15)
                 tel_60m = telemetry_window(conn, corpus, 60)
-                usage = model_usage_summary(conn, corpus, settings)
-                alerts = evaluate_alerts(conn, corpus, settings, health, tel_15m, usage, provider_ready)
+                usage = model_usage_summary(
+                    conn,
+                    corpus,
+                    settings,
+                    dropped_usage_events=int(dropped["dropped_usage_events"]) if dropped else 0,
+                )
+                alerts = evaluate_alerts(
+                    conn,
+                    corpus,
+                    settings,
+                    health,
+                    tel_15m,
+                    usage,
+                    provider_ready,
+                    dropped_metrics=dropped,
+                )
                 return {
                     "active": active,
                     "database": "ready",
@@ -134,7 +149,7 @@ def operations_router(engine, settings, *, telemetry=None):
                     "last_clean_refresh": health["last_clean_refresh"],
                     "crawl_failures": health["crawl_failures"],
                     "corpus_health": health["corpus_health"],
-                    "telemetry": {"window_15m": tel_15m, "window_60m": tel_60m},
+                    "telemetry": {"window_15m": tel_15m, "window_60m": tel_60m, "completeness": dropped},
                     "model_usage": usage,
                     "alerts": alerts,
                     "jobs": jobs,
@@ -205,9 +220,24 @@ def operations_router(engine, settings, *, telemetry=None):
             with engine.connect() as conn:
                 active = corpus_release(conn, corpus)
                 health = corpus_operations_health(conn, corpus, active, settings)
+                dropped = telemetry.dropped_metrics() if telemetry is not None else None
                 tel_15m = telemetry_window(conn, corpus, 15)
-                usage = model_usage_summary(conn, corpus, settings)
-                active_alerts = evaluate_alerts(conn, corpus, settings, health, tel_15m, usage, provider_ready)
+                usage = model_usage_summary(
+                    conn,
+                    corpus,
+                    settings,
+                    dropped_usage_events=int(dropped["dropped_usage_events"]) if dropped else 0,
+                )
+                active_alerts = evaluate_alerts(
+                    conn,
+                    corpus,
+                    settings,
+                    health,
+                    tel_15m,
+                    usage,
+                    provider_ready,
+                    dropped_metrics=dropped,
+                )
                 return {
                     "database": "ready",
                     "provider_ready": provider_ready,

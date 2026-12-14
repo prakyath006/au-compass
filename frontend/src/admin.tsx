@@ -67,7 +67,6 @@ export function Admin() {
   useEffect(() => {
     if (!token) return
     const timer = window.setInterval(() => {
-    const timer = window.setInterval(() => {
       void Promise.all([
         request('/status', undefined, token),
         request('/gaps', undefined, token).catch(() => null),

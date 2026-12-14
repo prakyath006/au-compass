@@ -341,6 +341,10 @@ def test_package_b_safety_bounds_spend_retention_and_no_double_counting():
             assert retained_rows == 1
             usage = model_usage_summary(conn, "approved", settings)
             assert Decimal(usage["estimated_provider_cost_usd"]) == Decimal("9.000000")
+            assert usage["spending_completeness"]["complete"] is True
+            incomplete_usage = model_usage_summary(conn, "approved", settings, dropped_usage_events=2)
+            assert incomplete_usage["spending_completeness"]["complete"] is False
+            assert incomplete_usage["spending_completeness"]["dropped_usage_events"] == 2
 
         # 3. Single 503 provider failure is not double-counted as 2/20 = 10% error rate
         health = {
@@ -372,8 +376,33 @@ def test_package_b_safety_bounds_spend_retention_and_no_double_counting():
             "provider": {"failures": 2},
             "database_pool": {"timeouts": 0},
         }
-        alerts_double = evaluate_alerts(engine.connect(), "approved", settings, health, two_fail_tel, usage, True)
+        alerts_double = evaluate_alerts(
+            engine.connect(),
+            "approved",
+            settings,
+            health,
+            two_fail_tel,
+            usage,
+            True,
+            dropped_metrics=collector.dropped_metrics(),
+        )
         assert any(a["code"] == "elevated_error_rate" and a["metric_value"] == 0.1 for a in alerts_double)
+        assert any(a["code"] == "telemetry_incomplete" for a in alerts_double)
+
+        # 4. Overlapping vs independent 5xx and provider failures + partial outcome denominator
+        indep_tel = {
+            "requests_total": 20,
+            "status_distribution": {"5xx": 1},
+            "provider": {"failures": 1, "independent_failures": 1},
+            "database_pool": {"timeouts": 0},
+        }
+        alerts_indep = evaluate_alerts(engine.connect(), "approved", settings, health, indep_tel, usage, True)
+        assert any(a["code"] == "elevated_error_rate" and a["metric_value"] == 0.1 for a in alerts_indep)
+
+        partial_collector = TelemetryCollector(engine, "local", flush_seconds=60.0)
+        now_min = int(datetime.now(UTC).timestamp() // 60)
+        partial_collector.record_request(status=200, outcome="partial", latency_ms=5.0)
+        assert partial_collector._buckets[now_min]["answered_count"] == 1
     finally:
         engine.dispose()
 

@@ -64,6 +64,8 @@ class TelemetryCollector:
         self._gap_buckets: dict[tuple[int, str, str, str, str, str], int] = defaultdict(int)
         self._usage_events: list[dict[str, object]] = []
         self._dropped_buckets = 0
+        self._dropped_gap_buckets = 0
+        self._dropped_usage_events = 0
         self._last_flush = monotonic()
 
     def _trim_buckets_locked(self) -> None:
@@ -74,6 +76,18 @@ class TelemetryCollector:
         while len(self._gap_buckets) > _MAX_BUFFERED_GAP_BUCKETS:
             oldest_key = min(self._gap_buckets, key=lambda item: item[0])
             del self._gap_buckets[oldest_key]
+            self._dropped_gap_buckets += 1
+
+    def dropped_metrics(self) -> dict[str, int | bool]:
+        with self._lock:
+            return {
+                "dropped_buckets": self._dropped_buckets,
+                "dropped_gap_buckets": self._dropped_gap_buckets,
+                "dropped_usage_events": self._dropped_usage_events,
+                "telemetry_incomplete": bool(
+                    self._dropped_buckets or self._dropped_gap_buckets or self._dropped_usage_events
+                ),
+            }
 
     def record_request(
         self,
@@ -104,6 +118,7 @@ class TelemetryCollector:
 
             outcome_key = {
                 "answered": "answered_count",
+                "partial": "answered_count",
                 "clarification": "clarification_count",
                 "abstained": "abstained_count",
                 "unavailable": "unavailable_count",
@@ -165,6 +180,8 @@ class TelemetryCollector:
         with self._lock:
             if len(self._usage_events) < _MAX_BUFFERED_USAGE_EVENTS:
                 self._usage_events.append(row)
+            else:
+                self._dropped_usage_events += 1
 
     def flush(self) -> bool:
         with self._lock:
@@ -275,6 +292,9 @@ class TelemetryCollector:
                 remaining = max(0, _MAX_BUFFERED_USAGE_EVENTS - len(self._usage_events))
                 if remaining and pending_usage:
                     self._usage_events = pending_usage[:remaining] + self._usage_events
+                    self._dropped_usage_events += max(0, len(pending_usage) - remaining)
+                elif pending_usage:
+                    self._dropped_usage_events += len(pending_usage)
             return False
 
 
@@ -457,8 +477,25 @@ def telemetry_window(conn: Connection, corpus: str, minutes: int = 15) -> dict:
         .mappings()
         .one()
     )
+    p503 = int(
+        conn.execute(
+            text("""
+            SELECT COALESCE(SUM(event_count), 0)
+            FROM knowledge_gap_buckets
+            WHERE corpus = :corpus
+              AND bucket_minute >= :cutoff
+              AND category = 'infrastructure_error'
+              AND reason_code = 'provider_failure'
+        """),
+            {"corpus": corpus, "cutoff": cutoff},
+        ).scalar_one()
+    )
     total = int(row["requests_total"])
     checkouts = int(row["db_checkout_count"])
+    s_5xx = int(row["status_5xx"])
+    p_fail = int(row["provider_failures"])
+    overlapping = min(s_5xx, p_fail, p503)
+    independent_failures = max(0, p_fail - overlapping)
     return {
         "window_minutes": minutes,
         "scope": "deployment_aggregate",
@@ -467,7 +504,7 @@ def telemetry_window(conn: Connection, corpus: str, minutes: int = 15) -> dict:
         "status_distribution": {
             "2xx": int(row["status_2xx"]),
             "4xx": int(row["status_4xx"]),
-            "5xx": int(row["status_5xx"]),
+            "5xx": s_5xx,
             "429": int(row["status_429"]),
             "503": int(row["status_503"]),
         },
@@ -481,7 +518,9 @@ def telemetry_window(conn: Connection, corpus: str, minutes: int = 15) -> dict:
             "admission_timeout": int(row["admission_timeout_count"]),
         },
         "provider": {
-            "failures": int(row["provider_failures"]),
+            "failures": p_fail,
+            "overlapping_with_5xx": overlapping,
+            "independent_failures": independent_failures,
             "retries": int(row["provider_retries"]),
             "avg_model_ms": round(float(row["model_ms_sum"]) / total, 2) if total else 0.0,
         },
@@ -500,7 +539,13 @@ def telemetry_window(conn: Connection, corpus: str, minutes: int = 15) -> dict:
     }
 
 
-def model_usage_summary(conn: Connection, corpus: str, settings: Settings) -> dict:
+def model_usage_summary(
+    conn: Connection,
+    corpus: str,
+    settings: Settings,
+    *,
+    dropped_usage_events: int = 0,
+) -> dict:
     rows = (
         conn.execute(
             text("""
@@ -555,12 +600,28 @@ def model_usage_summary(conn: Connection, corpus: str, settings: Settings) -> di
     has_priced_provider_events = any(
         r["usage_source"] == "provider_reported" and r["estimated_cost_usd"] is not None for r in rows
     )
+    unavailable_calls = sum(
+        int(r["calls_ok"]) + int(r["calls_failed"])
+        for r in rows
+        if r["usage_source"] == "unavailable"
+    )
+    unpriced_provider_groups = sum(
+        1
+        for r in rows
+        if r["usage_source"] == "provider_reported" and r["estimated_cost_usd"] is None
+    )
     return {
         "by_operation": by_operation,
         "estimated_provider_cost_usd": str(provider_reported_cost) if has_priced_provider_events else None,
         "spend_limit_usd": str(settings.model_spend_limit_usd)
         if settings.model_spend_limit_usd is not None
         else None,
+        "spending_completeness": {
+            "complete": dropped_usage_events == 0 and unavailable_calls == 0 and unpriced_provider_groups == 0,
+            "dropped_usage_events": dropped_usage_events,
+            "unavailable_usage_calls": unavailable_calls,
+            "unpriced_provider_groups": unpriced_provider_groups,
+        },
     }
 
 
@@ -703,6 +764,8 @@ def evaluate_alerts(
     telemetry: dict,
     usage: dict,
     provider_ready: bool,
+    *,
+    dropped_metrics: dict[str, int | bool] | None = None,
 ) -> list[dict]:
     alerts: list[dict] = []
     now = datetime.now(UTC)
@@ -785,7 +848,10 @@ def evaluate_alerts(
         )
 
     reqs = telemetry["requests_total"]
-    err_count = max(telemetry["status_distribution"]["5xx"], telemetry["provider"]["failures"])
+    if "independent_failures" in telemetry["provider"]:
+        err_count = telemetry["status_distribution"]["5xx"] + telemetry["provider"]["independent_failures"]
+    else:
+        err_count = max(telemetry["status_distribution"]["5xx"], telemetry["provider"]["failures"])
     if reqs >= 10 and (err_count / reqs) > settings.alert_error_rate_threshold:
         alerts.append(
             {
@@ -824,5 +890,16 @@ def evaluate_alerts(
                         "threshold": str(settings.model_spend_limit_usd),
                     }
                 )
+
+    if dropped_metrics and dropped_metrics.get("telemetry_incomplete"):
+        alerts.append(
+            {
+                "code": "telemetry_incomplete",
+                "severity": "warning",
+                "message": "In-memory telemetry buffers overflowed or usage events were dropped.",
+                "metric_value": dropped_metrics,
+                "threshold": 0,
+            }
+        )
 
     return alerts

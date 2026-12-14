@@ -1,0 +1,55 @@
+﻿{
+  "mode": "fixture (synthetic)",
+  "step_1_2_initial_query": {
+    "status": "answered",
+    "release": "local-777fd39b5b976db21f03ddeb124578ac67cd9fc7d0e8dc846042182372fbe12b",
+    "answer_excerpt": "Scope branch urban, channel online. Applicants must be at least 18 years old and be existi",
+    "citations": 3
+  },
+  "step_3_feedback": {
+    "http_status": 201,
+    "status": "recorded"
+  },
+  "step_4_insufficient_evidence": {
+    "http_status": 200,
+    "status": "abstained"
+  },
+  "step_5_admin_gaps": {
+    "eligible": 4,
+    "genuine_gaps": 1,
+    "helpful_rate": 1.0
+  },
+  "step_6_7_quarantine": {
+    "invalid_job_state": "complete",
+    "invalid_candidate": "local-8e855193e6835cd9801f4ee8b38fdbefc7d1a566749bb36aa57ae1184233c4af",
+    "quarantined_sources": 1
+  },
+  "step_8_safe_abstention": {
+    "status": "abstained",
+    "answer": "Information about this product is temporarily unavailable while a source change is reviewed."
+  },
+  "step_9_review": {
+    "updated_candidate": "local-ea231a2e3c4cda71622d569d26c79352132c4d39e7a1474e699cd5ce3b3f05c8",
+    "approved_rules": 6
+  },
+  "step_10_activate": {
+    "http_status": 200,
+    "active_release": "local-ea231a2e3c4cda71622d569d26c79352132c4d39e7a1474e699cd5ce3b3f05c8"
+  },
+  "step_11_12_updated_query": {
+    "status": "answered",
+    "release": "local-ea231a2e3c4cda71622d569d26c79352132c4d39e7a1474e699cd5ce3b3f05c8",
+    "contains_10000": true,
+    "citations": 3
+  },
+  "step_13_rollback_rejected": {
+    "http_status": 409,
+    "error": {
+      "error": {
+        "code": "http_error",
+        "message": "Release contains confirmed obsolete evidence",
+        "request_id": "c0ecfc3426bc4d42bc09a46e05888eb7"
+      }
+    }
+  }
+}

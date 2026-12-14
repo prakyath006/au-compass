@@ -40,4 +40,15 @@ The hardened release Compose configuration was exercised on loopback with Postgr
 
 The pinned comparative runner, reviewer template and split audit are ready for local rehearsal and later authorised evaluation. Development cases, adversarial evidence tests, isolated load and the knowledge lifecycle replay ran against the local stack. AU Compass’s live banking accuracy and both live baselines remain unmeasured. See the [G5A preparation report](../evaluation/reports/g5/PREPARATION_REPORT.md).
 
-The next implementation milestone is G4B, genuine banking integration. OpenAI access is intended by the organiser. Authorised source scope, model IDs, project credentials and spend approval are pending. See the [live integration runbook](../LIVE_INTEGRATION_RUNBOOK.md).
+## Consolidated release candidate (`feature/final-integration`)
+
+All verified local engineering packages are consolidated on `feature/final-integration`, combining:
+
+- **Scalability and reliability (Package A)**: Configurable bounded admission queuing and deadlines (`RequestBoundary`), minimised DB checkout duration across model waits, explicit multi-worker/replica pool sizing, decoupled session expiration cleanup, response-finalisation `ServingFence` safety re-validation, and trusted-proxy client IP extraction.
+- **Observability and operational resilience (Package B)**: Multi-worker PostgreSQL-backed telemetry buckets (`0006_observability`), non-sensitive request correlation IDs, corpus health/refresh vs poll distinction, operation-typed model usage and pricing accounting (`model_usage_events` + persistent `model_usage_totals`), lightweight operational alerts, and backup/restore verification.
+- **Knowledge gap intelligence and safe feedback (Package C)**: Privacy-preserving structured gap categorisation (`knowledge_gap_buckets`), scoped opaque feedback tokens with bounded retention (`customer_feedback_tokens`, `customer_feedback_events`), approved vs fixture corpus separation, and read-only advisory improvement insights (`GET /api/v1/admin/gaps`, `GET /api/v1/admin/feedback`).
+- **AU-inspired UI refinement & G4B crawler fixes**: Brand-led light/navy UI across customer discovery, Knowledge Operations dashboard (including operational alerts and gap/feedback analytics), and embeddable widget (`frontend/src/main.tsx`, `frontend/src/admin.tsx`), alongside G4B sitemap/crawler enhancements (`backend/app/crawl.py`).
+
+See the [final integration report](../evaluation/reports/final-integration/REPORT.md).
+
+The next implementation milestone is G4B, genuine banking integration. OpenAI access is intended by the organiser. Authorised source scope, model IDs, project credentials, comparative live benchmarks, and AWS infrastructure provisioning remain pending. See the [live integration runbook](../LIVE_INTEGRATION_RUNBOOK.md).
