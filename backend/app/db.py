@@ -28,11 +28,20 @@ def _driver_connect(settings: Settings):
     url = make_url(settings.database_url.get_secret_value())
     params = dict(url.query)
     params.update(url.translate_connect_args(database="dbname", username="user"))
-    params.update(connect_timeout=3, options="-c statement_timeout=3000 -c timezone=UTC")
+    params.update(
+        connect_timeout=3,
+        options=f"-c statement_timeout={settings.db_statement_timeout_ms} -c timezone=UTC",
+    )
     return psycopg.connect(**params)
 
 
-def database_engine(settings: Settings) -> Engine:
+def database_engine(
+    settings: Settings,
+    *,
+    pool_size: int | None = None,
+    max_overflow: int | None = None,
+    pool_timeout: float | None = None,
+) -> Engine:
     url = make_url(settings.database_url.get_secret_value())
     identity = URL.create(
         url.drivername, username=url.username, host=url.host, port=url.port, database=url.database
@@ -41,8 +50,9 @@ def database_engine(settings: Settings) -> Engine:
         identity,
         creator=lambda: _connect(settings),
         pool_pre_ping=True,
-        pool_size=5,
-        max_overflow=0,
-        pool_timeout=3,
+        pool_size=settings.db_pool_size if pool_size is None else pool_size,
+        max_overflow=settings.db_max_overflow if max_overflow is None else max_overflow,
+        pool_timeout=settings.db_pool_timeout if pool_timeout is None else pool_timeout,
+        pool_recycle=1800,
         hide_parameters=True,
     )

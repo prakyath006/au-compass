@@ -4,7 +4,8 @@ import json
 import logging
 import math
 from dataclasses import dataclass
-from time import perf_counter
+from threading import Lock
+from time import perf_counter, sleep
 from typing import Protocol
 
 import boto3
@@ -296,6 +297,62 @@ def checked_vector(values: list[float], dimensions: int) -> list[float]:
     ):
         raise ValueError("invalid embedding vector")
     return values
+
+
+class SimulatedTestProvider:
+    """Test-only deterministic provider with configurable artificial latency and failure injection."""
+
+    _counter_lock = Lock()
+    _calls = 0
+
+    def __init__(self, settings: Settings):
+        if (
+            not settings.simulated_test_provider
+            or settings.provider_mode != "fixture"
+            or settings.retrieval_profile.endswith("-approved")
+        ):
+            raise ProviderUnavailable("simulated test provider is only permitted in fixture mode")
+        self.settings = settings
+        self.model = "test-only:simulated"
+        self.dimensions = max(3, settings.embedding_dimensions or 3)
+        self.usage = Usage()
+
+    def _simulate_call(self) -> None:
+        self.usage.requests += 1
+        with self._counter_lock:
+            SimulatedTestProvider._calls += 1
+            call_number = SimulatedTestProvider._calls
+        if self.settings.simulated_provider_latency_ms > 0:
+            sleep(self.settings.simulated_provider_latency_ms / 1000.0)
+        if self.settings.simulated_provider_timeout:
+            raise ProviderTimeout("simulated test provider timed out")
+        fail_every = self.settings.simulated_provider_fail_every
+        if fail_every > 0 and call_number % fail_every == 0:
+            raise ProviderUnavailable("simulated transient provider failure")
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        self._simulate_call()
+        return [[1.0] + [0.0] * (self.dimensions - 1) for _ in texts]
+
+    def select_evidence(self, query: str, excerpts: list[dict[str, str]]) -> list[str]:
+        self._simulate_call()
+        return [excerpt["id"] for excerpt in excerpts[:3]]
+
+    def interpret(self, question: str, language: str) -> str:
+        self._simulate_call()
+        return question
+
+    def log_usage(self) -> None:
+        logger.info(
+            json.dumps(
+                {
+                    "event": "simulated_test_provider_usage",
+                    "test_only": True,
+                    "logical_requests": self.usage.requests,
+                    "latency_ms": self.settings.simulated_provider_latency_ms,
+                }
+            )
+        )
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 from decimal import Decimal
+from ipaddress import ip_network
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -23,6 +24,18 @@ class Settings(BaseSettings):
     allow_speech_calls: bool = False
     speech_model: str = ""
     query_requests_per_minute: int = Field(default=60, ge=1, le=300)
+    max_in_flight_requests: int = Field(default=32, ge=1, le=200)
+    max_queued_requests: int = Field(default=96, ge=0, le=500)
+    admission_wait_seconds: float = Field(default=4.0, ge=0.05, le=30.0)
+    db_pool_size: int = Field(default=12, ge=1, le=64)
+    db_max_overflow: int = Field(default=4, ge=0, le=32)
+    db_pool_timeout: float = Field(default=3.0, ge=0.1, le=30.0)
+    db_statement_timeout_ms: int = Field(default=3000, ge=250, le=30000)
+    trusted_proxy_cidrs: list[str] = Field(default_factory=list)
+    simulated_test_provider: bool = False
+    simulated_provider_latency_ms: int = Field(default=0, ge=0, le=15000)
+    simulated_provider_fail_every: int = Field(default=0, ge=0, le=1000)
+    simulated_provider_timeout: bool = False
     retrieval_k: int = Field(default=8, ge=1, le=30)
     rrf_constant: int = Field(default=60, ge=1, le=1000)
     allow_provider_calls: bool = False
@@ -51,6 +64,16 @@ class Settings(BaseSettings):
         if url.drivername != "postgresql+psycopg" or not url.database or not url.host:
             raise ValueError("Use postgresql+psycopg with an explicit host and database")
         return value
+
+    @field_validator("trusted_proxy_cidrs")
+    @classmethod
+    def validate_trusted_proxies(cls, cidrs: list[str]) -> list[str]:
+        for cidr in cidrs:
+            try:
+                ip_network(cidr, strict=False)
+            except ValueError:
+                raise ValueError("Use valid IP addresses or CIDR ranges for trusted_proxy_cidrs") from None
+        return cidrs
 
     @field_validator("cors_origins")
     @classmethod

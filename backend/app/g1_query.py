@@ -1,10 +1,15 @@
 from sqlalchemy import text
 
+from app.knowledge import verify_excerpt
 from app.model_adapters import ModelAdapter, ProviderUnavailable, check_provider
 from app.search import corpus_release, safe_evidence, search
 
 
 def check_mode(settings):
+    if settings.simulated_test_provider and (
+        settings.provider_mode != "fixture" or settings.retrieval_profile.endswith("-approved")
+    ):
+        raise ProviderUnavailable("simulated test provider is permitted only in local fixture profiles")
     permitted = {
         "g0": {"fixture"},
         "g1-local": {"fixture"},
@@ -70,12 +75,13 @@ def answer_g1(engine, settings, question, language):
     try:
         with engine.connect() as connection:
             release = ready_release(connection, settings)
-            if not release or language not in {"auto", "en"}:
-                return release, []
-            semantic = None
-            if settings.provider_mode == "live":
-                provider = ModelAdapter(settings)
-                semantic = (provider, provider.embed([question])[0])
+        if not release or language not in {"auto", "en"}:
+            return release, []
+        semantic = None
+        if settings.provider_mode == "live":
+            provider = ModelAdapter(settings)
+            semantic = (provider, provider.embed([question])[0])
+        with engine.connect() as connection:
             candidates = search(
                 connection,
                 release,
@@ -91,6 +97,16 @@ def answer_g1(engine, settings, question, language):
             )
             by_id = {citation.id: citation for citation in citations}
             citations = [by_id[evidence_id] for evidence_id in selected]
+        if provider and citations:
+            available = frozenset(int(citation.id) for citation in citations)
+            with engine.connect() as connection:
+                if ready_release(connection, settings) != release:
+                    return release, []
+                citations = [
+                    verified
+                    for citation in citations
+                    if (verified := verify_excerpt(connection, release, citation, available)) is not None
+                ]
         return release, citations
     finally:
         if provider:

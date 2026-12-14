@@ -1,0 +1,270 @@
+{
+  "origin": "http://127.0.0.1:55198",
+  "mode": "fixture",
+  "release": "local-777fd39b5b976db21f03ddeb124578ac67cd9fc7d0e8dc846042182372fbe12b",
+  "bursts": [
+    {
+      "requests": 1,
+      "status": {
+        "200": 1
+      },
+      "error_codes": {},
+      "http_200": 1,
+      "expected_correct": 1,
+      "wall_seconds": 0.065,
+      "throughput_rps_all": 15.45,
+      "throughput_rps_200": 15.45,
+      "client_ms_all": {
+        "p50": 64.01,
+        "p95": 64.01,
+        "p99": 64.01
+      },
+      "client_ms_200": {
+        "p50": 64.01,
+        "p95": 64.01,
+        "p99": 64.01
+      },
+      "api_ms_200": {
+        "p50": 48,
+        "p95": 48,
+        "p99": 48
+      },
+      "users": 1,
+      "pg_peak": {
+        "max_total": 4,
+        "max_active": 1,
+        "max_lock_waits": 0,
+        "samples": 1
+      }
+    },
+    {
+      "requests": 10,
+      "status": {
+        "200": 10
+      },
+      "error_codes": {},
+      "http_200": 10,
+      "expected_correct": 10,
+      "wall_seconds": 0.225,
+      "throughput_rps_all": 44.47,
+      "throughput_rps_200": 44.47,
+      "client_ms_all": {
+        "p50": 163.51,
+        "p95": 219.61,
+        "p99": 219.61
+      },
+      "client_ms_200": {
+        "p50": 163.51,
+        "p95": 219.61,
+        "p99": 219.61
+      },
+      "api_ms_200": {
+        "p50": 149,
+        "p95": 208,
+        "p99": 208
+      },
+      "users": 10,
+      "pg_peak": {
+        "max_total": 8,
+        "max_active": 2,
+        "max_lock_waits": 0,
+        "samples": 1
+      }
+    },
+    {
+      "requests": 25,
+      "status": {
+        "200": 12,
+        "429": 13
+      },
+      "error_codes": {
+        "request_limit": 13
+      },
+      "http_200": 12,
+      "expected_correct": 12,
+      "wall_seconds": 0.467,
+      "throughput_rps_all": 53.58,
+      "throughput_rps_200": 25.72,
+      "client_ms_all": {
+        "p50": 60.34,
+        "p95": 428.02,
+        "p99": 461.44
+      },
+      "client_ms_200": {
+        "p50": 268.44,
+        "p95": 461.44,
+        "p99": 461.44
+      },
+      "api_ms_200": {
+        "p50": 219,
+        "p95": 413,
+        "p99": 413
+      },
+      "users": 25,
+      "pg_peak": {
+        "max_total": 8,
+        "max_active": 1,
+        "max_lock_waits": 0,
+        "samples": 2
+      }
+    },
+    {
+      "requests": 50,
+      "status": {
+        "200": 12,
+        "429": 38
+      },
+      "error_codes": {
+        "request_limit": 38
+      },
+      "http_200": 12,
+      "expected_correct": 12,
+      "wall_seconds": 0.384,
+      "throughput_rps_all": 130.04,
+      "throughput_rps_200": 31.21,
+      "client_ms_all": {
+        "p50": 117.49,
+        "p95": 329.78,
+        "p99": 368.81
+      },
+      "client_ms_200": {
+        "p50": 251.56,
+        "p95": 368.81,
+        "p99": 368.81
+      },
+      "api_ms_200": {
+        "p50": 165,
+        "p95": 284,
+        "p99": 284
+      },
+      "users": 50,
+      "pg_peak": {
+        "max_total": 8,
+        "max_active": 2,
+        "max_lock_waits": 0,
+        "samples": 2
+      }
+    },
+    {
+      "requests": 100,
+      "status": {
+        "503": 93,
+        "200": 7
+      },
+      "error_codes": {
+        "non_json_http_503": 93
+      },
+      "http_200": 7,
+      "expected_correct": 7,
+      "wall_seconds": 1.669,
+      "throughput_rps_all": 59.91,
+      "throughput_rps_200": 4.19,
+      "client_ms_all": {
+        "p50": 402.0,
+        "p95": 1046.68,
+        "p99": 1391.67
+      },
+      "client_ms_200": {
+        "p50": 1323.6,
+        "p95": 1397.47,
+        "p99": 1397.47
+      },
+      "api_ms_200": {
+        "p50": 680,
+        "p95": 952,
+        "p99": 952
+      },
+      "users": 100,
+      "pg_peak": {
+        "max_total": 8,
+        "max_active": 3,
+        "max_lock_waits": 0,
+        "samples": 2
+      }
+    }
+  ],
+  "sustained": {
+    "requests": 200,
+    "status": {
+      "200": 18,
+      "429": 182
+    },
+    "error_codes": {
+      "request_limit": 182
+    },
+    "http_200": 18,
+    "expected_correct": 18,
+    "wall_seconds": 9.956,
+    "throughput_rps_all": 20.09,
+    "throughput_rps_200": 1.81,
+    "client_ms_all": {
+      "p50": 20.46,
+      "p95": 106.36,
+      "p99": 317.48
+    },
+    "client_ms_200": {
+      "p50": 106.36,
+      "p95": 395.49,
+      "p99": 395.49
+    },
+    "api_ms_200": {
+      "p50": 99,
+      "p95": 376,
+      "p99": 376
+    },
+    "target_rps": 20,
+    "duration_s": 10,
+    "pg_peak": {
+      "max_total": 8,
+      "max_active": 2,
+      "max_lock_waits": 0,
+      "samples": 22
+    }
+  },
+  "container_stats": [
+    {
+      "BlockIO": "9.12MB / 0B",
+      "CPUPerc": "6.23%",
+      "Container": "au-compass-scale-backend-1",
+      "ID": "ef2f45847b85",
+      "MemPerc": "1.68%",
+      "MemUsage": "113.9MiB / 6.637GiB",
+      "Name": "au-compass-scale-backend-1",
+      "NetIO": "896kB / 896kB",
+      "PIDs": "2"
+    },
+    {
+      "BlockIO": "561kB / 70.1MB",
+      "CPUPerc": "2.68%",
+      "Container": "au-compass-scale-db-1",
+      "ID": "6ac2ca2c036e",
+      "MemPerc": "1.20%",
+      "MemUsage": "81.69MiB / 6.637GiB",
+      "Name": "au-compass-scale-db-1",
+      "NetIO": "2.16MB / 2.42MB",
+      "PIDs": "16"
+    },
+    {
+      "BlockIO": "3.37MB / 12.3kB",
+      "CPUPerc": "0.00%",
+      "Container": "au-compass-scale-frontend-1",
+      "ID": "3d210b27e1aa",
+      "MemPerc": "0.21%",
+      "MemUsage": "14.05MiB / 6.637GiB",
+      "Name": "au-compass-scale-frontend-1",
+      "NetIO": "2.09MB / 2.3MB",
+      "PIDs": "13"
+    },
+    {
+      "BlockIO": "8.19kB / 26.6MB",
+      "CPUPerc": "0.00%",
+      "Container": "au-compass-scale-worker-1",
+      "ID": "4162dd6a15dc",
+      "MemPerc": "2.98%",
+      "MemUsage": "202.6MiB / 6.637GiB",
+      "Name": "au-compass-scale-worker-1",
+      "NetIO": "254kB / 280kB",
+      "PIDs": "1"
+    }
+  ]
+}

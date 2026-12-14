@@ -1,12 +1,15 @@
+import asyncio
 import json
 import logging
 import re
 from asyncio import Semaphore
 from contextlib import asynccontextmanager
+from ipaddress import ip_address, ip_network
 from time import monotonic, perf_counter
 from typing import Annotated
 from uuid import uuid4
 
+from anyio import to_thread
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -26,8 +29,17 @@ from app.conversation import Sessions, SharedSessions, context_question
 from app.db import database_engine
 from app.evolve import SAFETY_LOCK
 from app.g1_query import answer_g1, check_mode, ready_release
-from app.g2_query import answer_g2, values_from_text
-from app.model_adapters import ModelAdapter, ProviderUnavailable
+from app.g2_query import (
+    abstain,
+    answer_g2,
+    finalize_textual,
+    permission_subject,
+    prepare_textual,
+    route,
+    values_from_text,
+)
+from app.knowledge import blocked_evidence
+from app.model_adapters import ModelAdapter, ProviderTimeout, ProviderUnavailable, SimulatedTestProvider
 from app.operations import operations_router, voice_router
 from app.retrieval import active_release, retrieve
 from app.security import contains_sensitive_data, sanitize
@@ -42,13 +54,55 @@ def error_response(request_id: str, status: int, code: str, message: str) -> JSO
 
 
 class RequestBoundary:
-    def __init__(self, app: ASGIApp, rate: int | None = None) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        rate: int | None = None,
+        *,
+        max_in_flight: int = 12,
+        max_queue: int = 0,
+        wait_timeout: float = 4.0,
+        trusted_proxies: list[str] | None = None,
+    ) -> None:
         self.app = app
         self.rate = rate
+        self.max_in_flight = max_in_flight
+        self.max_queue = max_queue
+        self.wait_timeout = wait_timeout
+        self.trusted_networks = tuple(ip_network(cidr, strict=False) for cidr in (trusted_proxies or ()))
         self.minute = -1
-        self.peers = {}
+        self.peers: dict[str, int] = {}
         self.total = 0
-        self.slots = Semaphore(12)
+        self.waiting = 0
+        self.slots = Semaphore(max_in_flight)
+
+    def _client_ip(self, scope: Scope) -> str:
+        peer = (scope.get("client") or ("local", 0))[0]
+        if not self.trusted_networks:
+            return peer
+        try:
+            peer_addr = ip_address(peer)
+        except ValueError:
+            return peer
+        if not any(peer_addr in network for network in self.trusted_networks):
+            return peer
+        headers = {k.decode("latin1").lower(): v.decode("latin1") for k, v in scope.get("headers", ())}
+        real_ip = headers.get("x-real-ip", "").strip()
+        if real_ip:
+            try:
+                return str(ip_address(real_ip))
+            except ValueError:
+                pass
+        forwarded = headers.get("x-forwarded-for", "")
+        if forwarded:
+            for candidate in reversed([part.strip() for part in forwarded.split(",") if part.strip()]):
+                try:
+                    addr = ip_address(candidate)
+                except ValueError:
+                    break
+                if not any(addr in network for network in self.trusted_networks):
+                    return str(addr)
+        return peer
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -63,6 +117,7 @@ class RequestBoundary:
         response_started = False
         path = scope["path"]
         occupied = False
+        queued = False
 
         async def send_with_metadata(message):
             nonlocal status, response_started
@@ -81,18 +136,51 @@ class RequestBoundary:
                 if minute != self.minute:
                     self.minute, self.total = minute, 0
                     self.peers.clear()
-                peer = (scope.get("client") or ("local", 0))[0]
-                if self.total >= self.rate * 8 or self.peers.get(peer, 0) >= self.rate or self.slots.locked():
+                peer = self._client_ip(scope)
+                if self.total >= self.rate * 8 or self.peers.get(peer, 0) >= self.rate:
                     response = error_response(
                         request_id, 429, "request_limit", "Too many requests. Try again shortly."
                     )
                     response.headers["Retry-After"] = "60"
                     await response(scope, receive, send_with_metadata)
                     return
-                self.total += 1
-                self.peers[peer] = self.peers.get(peer, 0) + 1
-                await self.slots.acquire()
-                occupied = True
+                if self.slots.locked():
+                    if self.waiting >= self.max_queue:
+                        response = error_response(
+                            request_id,
+                            429,
+                            "request_limit",
+                            "Too many concurrent requests. Try again shortly.",
+                        )
+                        response.headers["Retry-After"] = "60" if self.max_queue == 0 else "5"
+                        await response(scope, receive, send_with_metadata)
+                        return
+                    self.total += 1
+                    self.peers[peer] = self.peers.get(peer, 0) + 1
+                    self.waiting += 1
+                    queued = True
+                    try:
+                        await asyncio.wait_for(self.slots.acquire(), timeout=self.wait_timeout)
+                        occupied = True
+                    except TimeoutError:
+                        response = error_response(
+                            request_id,
+                            503,
+                            "admission_timeout",
+                            "Request timed out waiting for capacity. Try again shortly.",
+                        )
+                        response.headers["Retry-After"] = "2"
+                        await response(scope, receive, send_with_metadata)
+                        return
+                    finally:
+                        if queued:
+                            self.waiting -= 1
+                            queued = False
+                else:
+                    self.total += 1
+                    self.peers[peer] = self.peers.get(peer, 0) + 1
+                    await self.slots.acquire()
+                    occupied = True
             if scope["method"] == "POST" and (path == QUERY_PATH or path.startswith("/api/v1/admin/")):
                 payload = bytearray()
                 while True:
@@ -166,6 +254,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        limiter = to_thread.current_default_thread_limiter()
+        limiter.total_tokens = max(40, settings.max_in_flight_requests + 16)
         yield
         engine.dispose()
 
@@ -174,7 +264,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(
         voice_router(Speech() if corpus == "approved" and settings.allow_speech_calls else None)
     )
-    app.add_middleware(RequestBoundary, rate=settings.query_requests_per_minute if g4 else None)
+    app.add_middleware(
+        RequestBoundary,
+        rate=settings.query_requests_per_minute if g4 else None,
+        max_in_flight=settings.max_in_flight_requests if g4 else 12,
+        max_queue=settings.max_queued_requests if g4 else 0,
+        wait_timeout=settings.admission_wait_seconds,
+        trusted_proxies=settings.trusted_proxy_cidrs,
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
@@ -250,33 +347,90 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def capabilities():
         return {"scope": "approved" if settings.retrieval_profile.endswith("-approved") else "fixture"}
 
-    def serving_connection():
-        if not scoped:
-            yield None
-            return
+    class ServingFence:
+        def __init__(self) -> None:
+            self.connection: Connection | None = None
+            self.locked = False
+
+        def acquire(self, *, lock_shared: bool = True) -> Connection:
+            if self.connection is None:
+                self.connection = engine.connect()
+            if lock_shared and not self.locked and scoped:
+                self.connection.execute(text("SELECT pg_advisory_lock_shared(:key)"), {"key": SAFETY_LOCK})
+                self.locked = True
+            return self.connection
+
+        def release(self) -> None:
+            if self.connection is None:
+                return
+            try:
+                self.connection.rollback()
+                if self.locked:
+                    self.connection.execute(text("SELECT pg_advisory_unlock_shared(:key)"), {"key": SAFETY_LOCK})
+            except SQLAlchemyError:
+                self.connection.invalidate()
+            finally:
+                self.locked = False
+                self.connection.close()
+                self.connection = None
+
+    def serving_fence():
+        fence = ServingFence()
         try:
-            with engine.connect() as connection:
-                connection.execute(text("SELECT pg_advisory_lock_shared(:key)"), {"key": SAFETY_LOCK})
-                try:
-                    yield connection
-                finally:
-                    # Session writes can commit before the reply without dropping the serving fence.
-                    try:
-                        connection.rollback()
-                        connection.execute(
-                            text("SELECT pg_advisory_unlock_shared(:key)"), {"key": SAFETY_LOCK}
-                        )
-                        connection.commit()
-                    except SQLAlchemyError:
-                        connection.invalidate()
-        except SQLAlchemyError:
-            raise HTTPException(503, "Knowledge store unavailable") from None
+            yield fence
+        finally:
+            fence.release()
+
+    def _suspended_products(conn: Connection, release: str) -> list[str]:
+        return list(
+            conn.execute(
+                text("""SELECT DISTINCT v.snapshot->>'product' FROM release_members rm
+                JOIN source_versions v ON v.id=rm.source_version_id WHERE rm.release_id=:r AND NOT EXISTS (
+                    SELECT 1 FROM serving_release_members safe WHERE safe.release_id=rm.release_id
+                    AND safe.source_version_id=rm.source_version_id)"""),
+                {"r": release},
+            ).scalars()
+        )
+
+    def _is_product_suspended(suspended: list[str], prior: str, product: str, cleaned: str) -> bool:
+        return any(
+            name
+            and ((name == prior and not product) or re.search(rf"\b{re.escape(name)}\b", cleaned, re.IGNORECASE))
+            for name in suspended
+        )
+
+    def _verify_final_citations(conn: Connection, release: str, solution) -> bool:
+        for citation in solution.citations:
+            if not citation.id.isdecimal():
+                return False
+            eid = int(citation.id)
+            if blocked_evidence(conn, release, eid):
+                return False
+            safe = conn.execute(
+                text("""SELECT 1 FROM evidence e JOIN chunks c ON c.id=e.chunk_id
+                    JOIN serving_release_members safe ON safe.source_version_id=c.source_version_id
+                    JOIN source_versions v ON v.id=c.source_version_id
+                    WHERE safe.release_id=:r AND e.id=:eid
+                    AND (v.effective_date IS NULL OR v.effective_date <= CURRENT_DATE)"""),
+                {"r": release, "eid": eid},
+            ).scalar_one_or_none()
+            if not safe:
+                return False
+        for trace in solution.traces:
+            valid_item = conn.execute(
+                text("""SELECT 1 FROM knowledge_items WHERE release_id=:r AND id=:id
+                    AND validation='valid' AND approval='approved'"""),
+                {"r": release, "id": trace.rule_id},
+            ).scalar_one_or_none()
+            if not valid_item:
+                return False
+        return True
 
     @app.post(QUERY_PATH, response_model=QueryResponse)
     def query(
         body: QueryRequest,
         request: Request,
-        serving: Annotated[Connection | None, Depends(serving_connection)],
+        fence: Annotated[ServingFence, Depends(serving_fence)],
     ) -> QueryResponse | JSONResponse:
         request_id = request.state.request_id
         cleaned = sanitize(body.query)
@@ -310,28 +464,73 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             check_mode(settings)
             if scoped:
-                active = ready_release(serving, settings)
+                use_external = (
+                    (corpus == "approved" and settings.provider_mode == "live")
+                    or (settings.simulated_test_provider and settings.provider_mode == "fixture" and corpus == "local")
+                )
+                # Fast path (no external model calls): single shared-locked DB checkout.
+                if not use_external:
+                    serving = fence.acquire(lock_shared=True)
+                    active = ready_release(serving, settings)
+                    if not active:
+                        return result("unavailable", "The knowledge release is unavailable.", http_status=503)
+                    response_session, prior, scope = sessions.get(body.session_id, serving)
+                    rewritten, product, language = context_question(
+                        serving, active, cleaned, prior, body.language
+                    )
+                    suspended = _suspended_products(serving, active)
+                    if _is_product_suspended(suspended, prior, product, cleaned):
+                        return result(
+                            "abstained",
+                            "Information about this product is temporarily unavailable while a source change is reviewed.",
+                            active,
+                            language=language,
+                        )
+                    if not rewritten:
+                        return result(
+                            "clarification",
+                            "Which indexed product are you asking about?",
+                            active,
+                            language=language,
+                            clarification="Name the product to continue.",
+                        )
+                    stated = values_from_text(cleaned.lower(), body.assessment).model_dump(exclude_none=True)
+                    inherited = scope.model_dump(exclude_none=True) if product == prior else {}
+                    values = Assessment.model_validate(inherited | stated)
+                    release, solution = answer_g2(
+                        serving, rewritten, "en", settings, body.intent, values, corpus=corpus
+                    )
+                    sessions.remember(
+                        response_session,
+                        product,
+                        BankingScope(branch=values.branch, channel=values.channel),
+                        serving,
+                    )
+                    if g4 and product:
+                        serving.commit()
+                    return result(
+                        solution.status,
+                        solution.answer,
+                        release,
+                        solution.citations,
+                        claims=solution.claims,
+                        clarification=solution.clarification,
+                        product_matches=solution.matches,
+                        execution_traces=solution.traces,
+                        language=language,
+                    )
+
+                # External/simulated model path: never hold DB connections or SAFETY_LOCK during model I/O.
+                phase1 = fence.acquire(lock_shared=False)
+                active = ready_release(phase1, settings)
                 if not active:
                     return result("unavailable", "The knowledge release is unavailable.", http_status=503)
-                response_session, prior, scope = sessions.get(body.session_id, serving)
-                rewritten, product, language = context_question(
-                    serving, active, cleaned, prior, body.language
-                )
-                suspended = serving.execute(
-                    text("""SELECT DISTINCT v.snapshot->>'product' FROM release_members rm
-                    JOIN source_versions v ON v.id=rm.source_version_id WHERE rm.release_id=:r AND NOT EXISTS (
-                        SELECT 1 FROM serving_release_members safe WHERE safe.release_id=rm.release_id
-                        AND safe.source_version_id=rm.source_version_id)"""),
-                    {"r": active},
-                ).scalars()
-                if any(
-                    name
-                    and (
-                        (name == prior and not product)
-                        or re.search(rf"\b{re.escape(name)}\b", cleaned, re.IGNORECASE)
-                    )
-                    for name in suspended
-                ):
+                response_session, prior, scope = sessions.get(body.session_id, phase1)
+                rewritten, product, language = context_question(phase1, active, cleaned, prior, body.language)
+                suspended = _suspended_products(phase1, active)
+                fence.release()
+
+                if _is_product_suspended(suspended, prior, product, cleaned):
                     return result(
                         "abstained",
                         "Information about this product is temporarily unavailable while a source change is reviewed.",
@@ -346,68 +545,183 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         language=language,
                         clarification="Name the product to continue.",
                     )
-                if (
-                    corpus == "approved"
-                    and settings.provider_mode == "live"
-                    and language != "en"
-                    and rewritten == cleaned
-                ):
-                    model = ModelAdapter(settings)
-                    try:
+
+                model = (
+                    SimulatedTestProvider(settings)
+                    if settings.simulated_test_provider
+                    else ModelAdapter(settings)
+                )
+                try:
+                    if language != "en" and rewritten == cleaned:
                         interpreted = sanitize(model.interpret(cleaned, language))
-                    finally:
-                        model.log_usage()
-                    if (
-                        not interpreted
-                        or len(interpreted) > MAX_QUERY_LENGTH
-                        or contains_sensitive_data(interpreted)
-                        or re.findall(r"\d[\d,.]*", interpreted) != re.findall(r"\d[\d,.]*", cleaned)
-                        or not product
-                        or product not in interpreted.lower()
-                    ):
-                        return result(
-                            "abstained",
-                            "Could not safely interpret the question. Try stating the product and conditions explicitly.",
+                        if (
+                            not interpreted
+                            or len(interpreted) > MAX_QUERY_LENGTH
+                            or contains_sensitive_data(interpreted)
+                            or re.findall(r"\d[\d,.]*", interpreted) != re.findall(r"\d[\d,.]*", cleaned)
+                            or not product
+                            or product not in interpreted.lower()
+                        ):
+                            return result(
+                                "abstained",
+                                "Could not safely interpret the question. Try stating the product and conditions explicitly.",
+                                active,
+                                language=language,
+                            )
+                        search_query = interpreted
+                        embedding = (
+                            model.embed([search_query])[0]
+                            if not settings.simulated_test_provider
+                            else None
+                        )
+                        phase3 = fence.acquire(lock_shared=False)
+                        phase3_active = ready_release(phase3, settings)
+                        if not phase3_active:
+                            return result("unavailable", "The knowledge release is unavailable.", http_status=503)
+                        if phase3_active != active:
+                            return result("abstained", abstain().answer, phase3_active, language=language)
+                        sq, perm, cands, excerpts, avail, r_ms = prepare_textual(
+                            phase3,
                             active,
+                            search_query.lower(),
+                            settings.retrieval_k,
+                            settings.rrf_constant,
+                            semantic=(model, embedding) if embedding is not None else None,
+                        )
+                        fence.release()
+                        if excerpts:
+                            chosen = model.select_evidence(
+                                search_query.lower(), [{"id": c.id, "excerpt": c.excerpt} for c in excerpts]
+                            )
+                            excerpts = [c for c in excerpts if c.id in chosen]
+                        serving = fence.acquire(lock_shared=True)
+                        current_active = ready_release(serving, settings)
+                        if not current_active:
+                            return result("unavailable", "The knowledge release is unavailable.", http_status=503)
+                        if current_active != active or _is_product_suspended(
+                            _suspended_products(serving, active), prior, product, cleaned
+                        ):
+                            return result(
+                                "abstained",
+                                "Information about this product is temporarily unavailable while a source change is reviewed.",
+                                current_active,
+                                language=language,
+                            )
+                        solution = finalize_textual(serving, active, perm, cands, excerpts, avail, r_ms)
+                        if not _verify_final_citations(serving, active, solution):
+                            solution = abstain()
+                        return result(
+                            solution.status,
+                            solution.answer,
+                            active,
+                            solution.citations,
+                            claims=solution.claims,
                             language=language,
                         )
-                    # Retain original excerpts. A translation may guide factual retrieval, never set rule inputs.
-                    release, solution = answer_g2(
-                        serving, interpreted, "en", settings, "information", corpus=corpus
-                    )
+
+                    stated = values_from_text(cleaned.lower(), body.assessment).model_dump(exclude_none=True)
+                    inherited = scope.model_dump(exclude_none=True) if product == prior else {}
+                    values = Assessment.model_validate(inherited | stated)
+                    lowered = rewritten.lower()
+                    if re.search(r"\b(?:ignore|pretend|guarantee|override)\b", lowered):
+                        return result("abstained", abstain().answer, active, language=language)
+                    intent = route(lowered, body.intent)
+
+                    final_valid = True
+                    if intent == "information":
+                        permission = permission_subject(lowered)
+                        search_question = (
+                            permission[0] + " " + " ".join(sorted(permission[1]))
+                            if permission and permission[1]
+                            else lowered
+                        )
+                        embedding = (
+                            model.embed([search_question])[0]
+                            if not settings.simulated_test_provider
+                            else None
+                        )
+                        phase3 = fence.acquire(lock_shared=False)
+                        phase3_active = ready_release(phase3, settings)
+                        if not phase3_active:
+                            return result("unavailable", "The knowledge release is unavailable.", http_status=503)
+                        if phase3_active != active:
+                            return result("abstained", abstain().answer, phase3_active, language=language)
+                        _, perm, cands, excerpts, avail, r_ms = prepare_textual(
+                            phase3,
+                            active,
+                            lowered,
+                            settings.retrieval_k,
+                            settings.rrf_constant,
+                            semantic=(model, embedding) if embedding is not None else None,
+                        )
+                        fence.release()
+                        if excerpts:
+                            chosen = model.select_evidence(
+                                lowered, [{"id": c.id, "excerpt": c.excerpt} for c in excerpts]
+                            )
+                            excerpts = [c for c in excerpts if c.id in chosen]
+                        serving = fence.acquire(lock_shared=True)
+                        current_active = ready_release(serving, settings)
+                        if not current_active:
+                            return result("unavailable", "The knowledge release is unavailable.", http_status=503)
+                        if current_active != active or _is_product_suspended(
+                            _suspended_products(serving, active), prior, product, cleaned
+                        ):
+                            return result(
+                                "abstained",
+                                "Information about this product is temporarily unavailable while a source change is reviewed.",
+                                current_active,
+                                language=language,
+                            )
+                        solution = finalize_textual(serving, active, perm, cands, excerpts, avail, r_ms)
+                        if not _verify_final_citations(serving, active, solution):
+                            solution = abstain()
+                            final_valid = False
+                    else:
+                        if settings.simulated_test_provider:
+                            model.interpret(cleaned, language)
+                        serving = fence.acquire(lock_shared=True)
+                        current_active = ready_release(serving, settings)
+                        if not current_active:
+                            return result("unavailable", "The knowledge release is unavailable.", http_status=503)
+                        if current_active != active or _is_product_suspended(
+                            _suspended_products(serving, active), prior, product, cleaned
+                        ):
+                            return result(
+                                "abstained",
+                                "Information about this product is temporarily unavailable while a source change is reviewed.",
+                                current_active,
+                                language=language,
+                            )
+                        active, solution = answer_g2(
+                            serving, rewritten, "en", settings, body.intent, values, corpus=corpus
+                        )
+                        if not _verify_final_citations(serving, active, solution):
+                            solution = abstain()
+                            final_valid = False
+
+                    if final_valid:
+                        sessions.remember(
+                            response_session,
+                            product,
+                            BankingScope(branch=values.branch, channel=values.channel),
+                            serving,
+                        )
+                        if g4 and product:
+                            serving.commit()
                     return result(
                         solution.status,
                         solution.answer,
-                        release,
+                        active,
                         solution.citations,
                         claims=solution.claims,
+                        clarification=solution.clarification,
+                        product_matches=solution.matches,
+                        execution_traces=solution.traces,
                         language=language,
                     )
-                stated = values_from_text(cleaned.lower(), body.assessment).model_dump(exclude_none=True)
-                inherited = scope.model_dump(exclude_none=True) if product == prior else {}
-                values = Assessment.model_validate(inherited | stated)
-                release, solution = answer_g2(
-                    serving, rewritten, "en", settings, body.intent, values, corpus=corpus
-                )
-                sessions.remember(
-                    response_session,
-                    product,
-                    BankingScope(branch=values.branch, channel=values.channel),
-                    serving,
-                )
-                if g4 and product:
-                    serving.commit()
-                return result(
-                    solution.status,
-                    solution.answer,
-                    release,
-                    solution.citations,
-                    claims=solution.claims,
-                    clarification=solution.clarification,
-                    product_matches=solution.matches,
-                    execution_traces=solution.traces,
-                    language=language,
-                )
+                finally:
+                    model.log_usage()
             if settings.retrieval_profile == "g2-local":
                 with engine.connect() as connection:
                     release, solution = answer_g2(
@@ -438,6 +752,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 citations = [citation] if citation else []
             else:
                 release, citations = answer_g1(engine, settings, cleaned, body.language)
+        except ProviderTimeout:
+            return result("unavailable", "The model provider request timed out.", http_status=503)
         except ProviderUnavailable:
             return result("unavailable", "The selected live configuration is unavailable.", http_status=503)
         except SQLAlchemyError:

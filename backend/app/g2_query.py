@@ -118,18 +118,13 @@ def subject_words(value: str) -> set[str]:
     return {aliases.get(word, word) for word in re.findall(r"[a-z]+", value.lower()) if word not in filler}
 
 
-def textual_answer(
-    connection, release, question, limit, constant, provider=None, *, vector_only=False, embedding=None
-) -> Answer:
+def prepare_textual(
+    connection, release, question, limit, constant, *, semantic=None, vector_only=False
+) -> tuple[str, object, list, list[Citation], frozenset[int], float]:
     permission = permission_subject(question)
     search_question = question
     if permission and permission[1]:
         search_question = permission[0] + " " + " ".join(sorted(permission[1]))
-    semantic = (
-        (provider, embedding if embedding is not None else provider.embed([search_question])[0])
-        if provider
-        else None
-    )
     started = perf_counter()
     candidates = search(
         connection,
@@ -142,11 +137,12 @@ def textual_answer(
     )
     retrieval_ms = round((perf_counter() - started) * 1000, 3)
     available = frozenset(int(item.citation.id) for item in candidates)
-    citations, claims = [], []
     excerpts = safe_evidence(candidates, search_question)
-    if provider and excerpts:
-        chosen = provider.select_evidence(question, [{"id": c.id, "excerpt": c.excerpt} for c in excerpts])
-        excerpts = [c for c in excerpts if c.id in chosen]
+    return search_question, permission, candidates, excerpts, available, retrieval_ms
+
+
+def finalize_textual(connection, release, permission, candidates, excerpts, available, retrieval_ms) -> Answer:
+    citations, claims = [], []
     for citation in excerpts:
         sentences = (
             [citation.excerpt]
@@ -176,6 +172,27 @@ def textual_answer(
     response.ranked = [candidate.citation for candidate in candidates]
     response.retrieved_ms = retrieval_ms
     return response
+
+
+def textual_answer(
+    connection, release, question, limit, constant, provider=None, *, vector_only=False, embedding=None
+) -> Answer:
+    permission = permission_subject(question)
+    search_question = question
+    if permission and permission[1]:
+        search_question = permission[0] + " " + " ".join(sorted(permission[1]))
+    semantic = (
+        (provider, embedding if embedding is not None else provider.embed([search_question])[0])
+        if provider
+        else None
+    )
+    _, permission, candidates, excerpts, available, retrieval_ms = prepare_textual(
+        connection, release, question, limit, constant, semantic=semantic, vector_only=vector_only
+    )
+    if provider and excerpts:
+        chosen = provider.select_evidence(question, [{"id": c.id, "excerpt": c.excerpt} for c in excerpts])
+        excerpts = [c for c in excerpts if c.id in chosen]
+    return finalize_textual(connection, release, permission, candidates, excerpts, available, retrieval_ms)
 
 
 def verify_item(connection, release, item: Item, values, graph: Graph, trace=None):

@@ -41,9 +41,13 @@ class Sessions:
 
 
 class SharedSessions:
-    def __init__(self, engine, corpus):
+    def __init__(self, engine, corpus, *, capacity=4096, cleanup_interval=64):
         self.engine = engine
         self.corpus = corpus
+        self.capacity = capacity
+        self.cleanup_interval = cleanup_interval
+        self._lock = Lock()
+        self._writes = 0
 
     def get(self, key, connection=None):
         if key:
@@ -62,13 +66,19 @@ class SharedSessions:
         if not product:
             return
         with nullcontext(connection) if connection is not None else self.engine.begin() as conn:
-            conn.execute(text("SELECT pg_advisory_xact_lock(7260334)"))
-            conn.execute(text("DELETE FROM customer_sessions WHERE expires_at<=now()"))
             conn.execute(
                 text("""
                 INSERT INTO customer_sessions(id,corpus,product,scope,expires_at)
                 VALUES(:id,:corpus,:product,CAST(:scope AS jsonb),now()+INTERVAL '15 minutes')
-                ON CONFLICT(id) DO UPDATE SET product=excluded.product,scope=excluded.scope,expires_at=excluded.expires_at
+                ON CONFLICT(id) DO UPDATE SET
+                    product=excluded.product,
+                    scope=CASE
+                        WHEN customer_sessions.expires_at>now() AND customer_sessions.product=excluded.product
+                        THEN customer_sessions.scope || excluded.scope
+                        ELSE excluded.scope
+                    END,
+                    expires_at=excluded.expires_at
+                WHERE customer_sessions.corpus=excluded.corpus
             """),
                 {
                     "id": key,
@@ -77,13 +87,31 @@ class SharedSessions:
                     "scope": json.dumps(scope.model_dump(exclude_none=True)),
                 },
             )
-            conn.execute(
-                text("""
-                DELETE FROM customer_sessions WHERE id IN (
-                    SELECT id FROM customer_sessions ORDER BY expires_at DESC,id OFFSET 4096
-                )
-            """)
+            with self._lock:
+                self._writes += 1
+                should_cleanup = self.cleanup_interval > 0 and self._writes % self.cleanup_interval == 0
+            if should_cleanup:
+                cleanup_sessions(conn, capacity=self.capacity)
+
+
+def cleanup_sessions(connection_or_engine, *, capacity: int = 4096) -> bool:
+    """Best-effort non-blocking sweep of expired and overflow session rows."""
+    if hasattr(connection_or_engine, "execute"):
+        conn = connection_or_engine
+        if not conn.execute(text("SELECT pg_try_advisory_xact_lock(7260334)")).scalar_one():
+            return False
+        conn.execute(text("DELETE FROM customer_sessions WHERE expires_at<=now()"))
+        conn.execute(
+            text("""
+            DELETE FROM customer_sessions WHERE id IN (
+                SELECT id FROM customer_sessions ORDER BY expires_at DESC,id OFFSET :capacity
             )
+        """),
+            {"capacity": capacity},
+        )
+        return True
+    with connection_or_engine.begin() as conn:
+        return cleanup_sessions(conn, capacity=capacity)
 
 
 def context_question(connection, release, query, prior, language):

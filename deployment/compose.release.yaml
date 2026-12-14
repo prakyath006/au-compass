@@ -6,7 +6,15 @@ services:
     env_file:
       - path: ${COMPASS_RUNTIME_ENV_FILE:-./.env.runtime}
         required: false
-    command: ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--limit-concurrency", "40", "--timeout-graceful-shutdown", "20", "--no-access-log"]
+    environment:
+      COMPASS_TRUSTED_PROXY_CIDRS: ${COMPASS_TRUSTED_PROXY_CIDRS:-["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"]}
+      COMPASS_MAX_IN_FLIGHT_REQUESTS: ${COMPASS_MAX_IN_FLIGHT_REQUESTS:-32}
+      COMPASS_MAX_QUEUED_REQUESTS: ${COMPASS_MAX_QUEUED_REQUESTS:-96}
+      COMPASS_ADMISSION_WAIT_SECONDS: ${COMPASS_ADMISSION_WAIT_SECONDS:-4.0}
+      COMPASS_DB_POOL_SIZE: ${COMPASS_DB_POOL_SIZE:-12}
+      COMPASS_DB_MAX_OVERFLOW: ${COMPASS_DB_MAX_OVERFLOW:-4}
+      COMPASS_QUERY_REQUESTS_PER_MINUTE: ${COMPASS_QUERY_REQUESTS_PER_MINUTE:-60}
+    command: ["sh", "-ec", "exec uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8000 --workers ${COMPASS_WEB_WORKERS:-2} --no-proxy-headers --limit-concurrency ${COMPASS_UVICORN_LIMIT_CONCURRENCY:-256} --backlog 2048 --timeout-graceful-shutdown 20 --no-access-log"]
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=2).close()"]
       interval: 5s

@@ -22,6 +22,7 @@ from app.compiler import (
 )
 from app.config import Settings
 from app.content import activate_release_members, ingest_content
+from app.conversation import cleanup_sessions
 from app.crawl import Crawler, FixtureTransport, Manifest, NetworkTransport
 from app.db import database_engine
 from app.g2_seed import fixture_crawler
@@ -523,6 +524,7 @@ def work_once(engine, supply: Callable[[str], Crawler], corpus="local"):
                 """),
                     {"corpus": corpus},
                 )
+                cleanup_sessions(worker)
                 worker.execute(
                     text(
                         "UPDATE refresh_jobs SET state='queued',started_at=NULL WHERE state='running' AND corpus=:corpus"
@@ -717,7 +719,7 @@ def main():
             return fixture_crawler(args.fixtures, scenario)
 
         corpus, scenario = "local", None
-    engine = database_engine(settings)
+    engine = database_engine(settings, pool_size=2, max_overflow=1)
     try:
         while True:
             schedule(engine, args.interval, scenario, corpus)

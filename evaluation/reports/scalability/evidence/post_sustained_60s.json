@@ -1,0 +1,94 @@
+{
+  "sustained_60s": {
+    "requests": 1200,
+    "status": {
+      "200": 1200
+    },
+    "error_codes": {},
+    "expected_answers": 1200,
+    "p50_ms_all": 78.41,
+    "p95_ms_all": 641.56,
+    "p99_ms_all": 1203.74,
+    "p50_ms_200": 78.41,
+    "p95_ms_200": 641.56,
+    "p99_ms_200": 1203.74,
+    "api_p95_ms": 604,
+    "burst_requests_per_second": 20.0,
+    "success_requests_per_second": 20.0,
+    "target_rps": 20,
+    "duration_s": 60
+  },
+  "pg_peak": {
+    "max_total": 41,
+    "max_active": 5,
+    "max_lock_waits": 0,
+    "samples": 12
+  },
+  "container_peaks": {
+    "au-compass-scale-backend-1": {
+      "max_cpu_pct": 114.35,
+      "max_mem_mib": 424.6,
+      "pids": "11"
+    },
+    "au-compass-scale-backend-2": {
+      "max_cpu_pct": 82.39,
+      "max_mem_mib": 420.2,
+      "pids": "11"
+    },
+    "au-compass-scale-db-1": {
+      "max_cpu_pct": 260.75,
+      "max_mem_mib": 323.9,
+      "pids": "49"
+    },
+    "au-compass-scale-frontend-1": {
+      "max_cpu_pct": 0.0,
+      "max_mem_mib": 12.93,
+      "pids": "13"
+    },
+    "au-compass-scale-worker-1": {
+      "max_cpu_pct": 2.21,
+      "max_mem_mib": 185.8,
+      "pids": "1"
+    }
+  },
+  "post_sustained_recovery": [
+    {
+      "requests": 1,
+      "status": {
+        "200": 1
+      },
+      "error_codes": {},
+      "expected_answers": 1,
+      "p50_ms_all": 61.96,
+      "p95_ms_all": 61.96,
+      "p99_ms_all": 61.96,
+      "p50_ms_200": 61.96,
+      "p95_ms_200": 61.96,
+      "p99_ms_200": 61.96,
+      "api_p95_ms": 56,
+      "burst_requests_per_second": 15.65,
+      "success_requests_per_second": 15.65,
+      "users": 1,
+      "stop": false
+    },
+    {
+      "requests": 10,
+      "status": {
+        "200": 10
+      },
+      "error_codes": {},
+      "expected_answers": 10,
+      "p50_ms_all": 110.12,
+      "p95_ms_all": 129.32,
+      "p99_ms_all": 129.32,
+      "p50_ms_200": 110.12,
+      "p95_ms_200": 129.32,
+      "p99_ms_200": 129.32,
+      "api_p95_ms": 115,
+      "burst_requests_per_second": 74.0,
+      "success_requests_per_second": 74.0,
+      "users": 10,
+      "stop": false
+    }
+  ]
+}
