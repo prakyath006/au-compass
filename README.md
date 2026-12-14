@@ -142,6 +142,12 @@ The release frontend serves the production bundle at `http://127.0.0.1:5173`. Us
 
 G4B uses OpenAI for live integration when organiser access is available. Follow the [live integration runbook](LIVE_INTEGRATION_RUNBOOK.md) for scope confirmation, model checks, review and benchmarking.
 
+## Licensing
+
+The team-owned AU Compass source is licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`). The team confirmed the publication rights for this release. The complete AUreka-specific intellectual property terms could not be independently verified.
+
+PyMuPDF is available under AGPLv3 or a commercial Artifex licence. Psycopg and its binary package use LGPLv3. See the [third-party dependency notices](THIRD_PARTY_NOTICES.md) for upstream terms and distribution obligations. The tracked fixtures and rehearsal cases use synthetic banking content. Organiser materials, banking trademarks, and restricted data require separate permission for reuse.
+
 ## Collaborating
 
 - Update your local `main` from `origin` before creating a short-lived `feature/...` branch.
