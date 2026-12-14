@@ -83,7 +83,7 @@ export function VoiceInput({ api, language, onTranscript }: { api: string; langu
 
   return <div className="voice-control">
     <button type="button" disabled={pending} className="secondary-button" onClick={recording ? stop : start}>
-      {recording ? copy[1] : copy[0]}
+      {!recording && <span className="mic-icon" aria-hidden="true" />}{recording ? copy[1] : copy[0]}
     </button>
     {audio && <button type="button" disabled={pending} onClick={transcribe} className="secondary-button">{copy[2]}</button>}
     {message && <p aria-live="polite">{message}</p>}

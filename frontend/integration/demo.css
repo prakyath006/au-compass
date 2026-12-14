@@ -1,30 +1,33 @@
-:root { font: 16px/1.55 system-ui, sans-serif; color: #192d39; background: #f5f6f2; }
+﻿:root { font: 16px/1.55 "Segoe UI", system-ui, sans-serif; color: #2b2131; background: #faf9f7; }
 * { box-sizing: border-box; }
 body { margin: 0; }
-.wrap { width: min(1136px, 100% - 32px); margin-inline: auto; }
-header { background: white; border-bottom: 1px solid #d4ded9; }
-header .wrap, nav { display: flex; align-items: center; gap: 16px; }
-header .wrap { min-height: 69px; justify-content: space-between; }
-header a { color: #193c40; text-decoration: none; }
-.wordmark { font-weight: 750; display: flex; gap: 9px; align-items: center; }
-.wordmark span { display: grid; place-items: center; width: 34px; height: 34px; color: white; background: #315956; border-radius: 7px; }
-nav a { padding-block: 9px; font-size: .9rem; }
+.wrap { width: min(1120px, 100% - 28px); margin-inline: auto; }
+header { background: white; border-bottom: 1px solid #e3ddd8; }
+header .wrap, nav { display: flex; align-items: center; gap: 13px; }
+header .wrap { min-height: 67px; justify-content: space-between; }
+header a { color: #29163d; text-decoration: none; }
+.wordmark { font-size: 1.1rem; font-weight: 740; padding-left: 10px; border-left: 3px solid #f58220; line-height: 1.2; }
+.wordmark small { display: block; margin-top: 3px; font-size: .72rem; color: #625963; font-weight: 550; }
+nav a { padding-block: 8px; font-size: .88rem; }
 nav a:hover { text-decoration: underline; }
-.hero { background: #e2ede6; border-bottom: 1px solid #cbdacf; }
-.hero > .wrap { display: grid; grid-template-columns: 1.4fr 1fr; align-items: center; gap: 34px; padding-block: clamp(28px, 6vw, 72px); }
-.demo-label { font-size: .82rem; font-weight: 750; color: #345c54; }
-h1 { font-size: clamp(2rem, 4.6vw, 3.6rem); line-height: 1.08; letter-spacing: -.04em; margin: 9px 0 14px; max-width: 15ch; }
-.hero-copy > p { max-width: 44ch; }
-.action { display: inline-block; text-decoration: none; color: white; background: #244d49; border-radius: 8px; padding: 10px 13px; font-size: .9rem; font-weight: 660; }
-.hero-note { background: #f5faf6; border: 1px solid #b9cfc1; border-radius: 12px; padding: 18px; }
-.hero-note p { margin: 6px 0 0; }
-.topics, .help { padding-top: 18px; }
-.topic-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.topic-grid article, details { background: white; border: 1px solid #d6ded9; border-radius: 9px; padding: 13px; }
-h2 { font-size: 1.18rem; }
-h3 { margin: 0; font-size: 1rem; }
-article p { margin: 6px 0 0; font-size: .88rem; }
-.help { padding-bottom: 100px; }
+.hero { background: #fff5eb; border-bottom: 1px solid #e8dbcf; }
+.hero > .wrap { display: grid; grid-template-columns: 1.45fr .85fr; align-items: center; gap: 28px; padding-block: clamp(21px, 5vw, 61px); }
+.demo-label { font-size: .77rem; letter-spacing: .04em; font-weight: 720; color: #86411a; }
+h1 { font: 500 clamp(2rem, 4.1vw, 3.6rem)/1.06 Georgia, serif; color: #29163d; letter-spacing: -.035em; margin: 8px 0 13px; max-width: 18ch; }
+.hero-copy > p { max-width: 48ch; }
+.action { display: inline-block; text-decoration: none; color: #281735; background: #f58220; border: 1px solid #c26823; border-radius: 5px; padding: 8px 11px; font-size: .89rem; font-weight: 720; }
+.action:hover { background: #fba052; }
+.hero-note { border-left: 3px solid #f58220; background: white; padding: 12px 15px; }
+.hero-note p { margin: 4px 0 0; color: #625963; }
+.topics, .help { padding-top: 14px; }
+.topic-grid { display: grid; grid-template-columns: repeat(3, 1fr); border-block: 1px solid #e3ddd8; background: #fff; }
+.topic-grid article, details { padding: 11px 12px; }
+.topic-grid article + article { border-left: 1px solid #e3ddd8; }
+h2 { font-size: 1.13rem; color: #29163d; }
+h3 { margin: 0; font-size: .94rem; color: #512b81; }
+article p { margin: 4px 0 0; font-size: .84rem; }
+.help { padding-bottom: 95px; }
+details { border-top: 1px solid #e3ddd8; }
 summary { cursor: pointer; }
-:focus-visible { outline: 2px solid #365f5a; outline-offset: 3px; }
-@media (max-width: 660px) { .hero > .wrap, .topic-grid { grid-template-columns: 1fr; gap: 10px; } .hero-note { margin-top: 4px; } }
+:focus-visible { outline: 2px solid #67399b; outline-offset: 3px; }
+@media (max-width: 630px) { .hero > .wrap, .topic-grid { grid-template-columns: 1fr; gap: 0; } .hero-note { margin-top: 12px; } .topic-grid article + article { border-top: 1px solid #e3ddd8; border-left: 0; } }

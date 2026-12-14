@@ -9,12 +9,13 @@ type Status = {
   active: string | null; last_success: string | null; database: string; provider: string; releases: Release[];
   corpus: 'local' | 'approved'; role: string; worker_last_poll: string | null;
   inventory: { canonical_url: string; fetched_at: string; quarantined: boolean; stale: boolean; authority?: string }[];
-  jobs: { id: string; scenario: string; state: string; created_at: string; finished_at: string | null; trigger: string; impact: { changes?: Change[]; affected?: unknown[] } }[];
+  jobs: { id: string; scenario: string; state: string; candidate: string | null; created_at: string; finished_at: string | null; trigger: string; impact: { changes?: Change[]; affected?: unknown[] } }[];
   review_items: Item[]; attempts: { canonical_url: string; status: string; reason: string | null; checked_at: string; request_count: number }[];
   coverage: { status: string; count: number }[]; audit: AuditEvent[];
   quarantine: { version_id: number; reason: string; recorded_at: string }[];
 }
 
+const shortId = (value: string) => `${value.slice(0, 16)}…`
 const label = (value: string) => value.replaceAll('_', ' ')
 const date = (value?: string | null, fallback = 'Unavailable') => value ? new Date(value).toLocaleString() : fallback
 const tones: Record<string, string> = {
@@ -38,8 +39,9 @@ export function Admin() {
   const [status, setStatus] = useState<Status | null>(null)
   const [scenario, setScenario] = useState('baseline')
   const [rationale, setRationale] = useState('')
-  const [message, setMessage] = useState('')
+  const [feedback, setFeedback] = useState<{ text: string; error?: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [section, setSection] = useState('overview')
   const credentialRef = useRef('')
   const permits = (role: string) => status?.role === 'local-admin' || status?.role === role
 
@@ -59,7 +61,7 @@ export function Admin() {
       void request('/status', undefined, token).then(data => {
         if (credentialRef.current === token) setStatus(data)
       }).catch(() => {
-        if (credentialRef.current === token) setMessage('Could not refresh operations data.')
+        if (credentialRef.current === token) setFeedback({ text: 'Could not refresh operations data.', error: true })
       })
     }, 2500)
     return () => window.clearInterval(timer)
@@ -71,30 +73,37 @@ export function Admin() {
       credentialRef.current = entry
       setToken(entry)
       setEntry('')
-      setMessage('')
-    } catch (error) { setMessage(error instanceof Error ? error.message : 'Sign-in failed.') }
+      setFeedback(null)
+    } catch (error) { setFeedback({ text: error instanceof Error ? error.message : 'Sign-in failed.', error: true }) }
   }
 
   function signOut() {
     credentialRef.current = ''
     setToken('')
     setStatus(null)
+    setSection('overview')
     setRationale('')
-    setMessage('')
+    setFeedback(null)
     setBusy(false)
   }
 
   async function action(path: string, body: object = {}) {
     setBusy(true)
+    setFeedback(null)
     try {
       await request(path, body)
       const updated = await request('/status')
       if (credentialRef.current === token) {
         setStatus(updated)
-        setMessage('Action recorded.')
+        setFeedback({ text: 'Action recorded.' })
       }
     } catch (error) {
-      if (credentialRef.current === token) setMessage(error instanceof Error ? error.message : 'Action failed.')
+      if (credentialRef.current === token) {
+        const operation = { rollback: 'Rollback declined', activate: 'Activation failed', review: 'Review failed', refresh: 'Refresh failed' }
+        const name = path.split('/').at(-1) as keyof typeof operation
+        const detail = error instanceof Error ? error.message : 'Action failed.'
+        setFeedback({ text: `${operation[name]} · ${detail}`, error: true })
+      }
     } finally {
       if (credentialRef.current === token) setBusy(false)
     }
@@ -103,6 +112,23 @@ export function Admin() {
   const pending = status?.review_items.filter(item => item.approval === 'pending' &&
     status.releases.some(release => release.release_id === item.release_id && release.state === 'pending_approval')) ?? []
   const transitions = status?.audit.filter(event => event.action === 'activated' || event.action === 'rolled_back') ?? []
+  const activeRelease = status?.releases.find(release => release.release_id === status.active)
+  const latestJob = status?.jobs[0]
+  const candidate = status?.releases.find(release => release.release_id === latestJob?.candidate)
+  const indexed = status?.coverage.find(entry => entry.status === 'indexed')
+  const changes = latestJob?.impact?.changes
+  const steps = [
+    { name: 'Detect', detail: latestJob ? label(latestJob.state) : 'No refresh reported' },
+    { name: 'Analyse', detail: changes ? `${changes.length} changes identified` : 'No impact reported' },
+    { name: 'Compile', detail: latestJob?.candidate ? 'Candidate recorded' : 'No candidate reported' },
+    { name: 'Validate', detail: candidate?.checks.length ? `${candidate.checks.filter(check => check.passed).length}/${candidate.checks.length} checks passed` : 'No checks reported' },
+    { name: 'Approve', detail: candidate ? candidate.state === 'pending_approval' ? `${pending.filter(item => item.release_id === candidate.release_id).length} pending in view` : label(candidate.state) : 'No candidate reported' },
+    { name: 'Publish', detail: candidate ? candidate.release_id === status?.active ? 'Active release' : label(candidate.state) : 'No candidate reported' },
+  ]
+  const sections = [
+    ['overview', 'Overview'], ['sources', 'Sources'], ['refresh', 'Refresh activity'],
+    ['approvals', 'Rule approvals'], ['releases', 'Knowledge releases'], ['audit', 'Audit history'],
+  ]
 
   return <main className="operations">
     <header className="app-header"><div className="header-inner">
@@ -112,89 +138,105 @@ export function Admin() {
         {token && <button type="button" className="header-link" onClick={signOut}>Sign out</button>}
       </div>
     </div></header>
-    <div className="operations-body">
-      <div className="operations-title">
-        <div><h1>Knowledge operations</h1><p>Monitor sources, review rule changes, and manage releases.</p></div>
-        {status && <div className="ops-badges"><span className="tag">{status.corpus === 'approved' ? 'Approved inventory' : 'Synthetic inventory'}</span><span className="tag">Role · {label(status.role)}</span></div>}
-      </div>
-      {!token && <form className="ops-card sign-in" onSubmit={event => { event.preventDefault(); void signIn() }}>
+    {!status ? <div className="operator-entry">
+      <div><p className="section-kicker">Operations console</p><h1>Knowledge operations</h1><p className="muted">Sign in to monitor source changes, review financial rules and manage knowledge releases.</p></div>
+      <form className="sign-in" onSubmit={event => { event.preventDefault(); void signIn() }}>
         <h2>Operator sign-in</h2>
         <label>Administrator token <input required type="password" autoComplete="off" value={entry} onChange={event => setEntry(event.target.value)} /></label>
         <button className="primary-button" type="submit" disabled={!entry.trim()}>Sign in</button>
-      </form>}
-      {message && <p role="status" className="operations-message">{message}</p>}
-      {status && <>
-        <nav className="ops-nav" aria-label="Operations sections"><a href="#operations-overview">Overview</a><a href="#operations-releases">Releases</a><a href="#operations-refresh">Refresh</a><a href="#operations-sources">Sources and audit</a></nav>
-        <section id="operations-overview" className="ops-overview" aria-label="System status">
-          <article className="ops-card active-release">
-            <h2>Active knowledge release</h2>
-            {status.active ? <details className="disclosure"><summary><code className="inline-release">{status.active.slice(0, 18)}…</code> · Full release ID</summary><code>{status.active}</code></details>
-              : <p className="muted">Unavailable</p>}
-            <div className="ops-badges"><State value={status.database} text={`Database ${status.database}`} /><span className="tag">Provider · {status.provider}</span></div>
-          </article>
-          <article className="ops-card"><h2>Refresh health</h2>
-            <dl className="ops-facts"><dt>Last successful refresh</dt><dd>{date(status.last_success, 'Pending')}</dd><dt>Worker last polled</dt><dd>{date(status.worker_last_poll)}</dd></dl>
-          </article>
-          <article className="ops-card"><h2>Review and coverage</h2>
-            <dl className="ops-totals"><div><dt>Active-release sources shown</dt><dd>{status.inventory.length}</dd></div><div><dt>Pending rules shown</dt><dd>{pending.length}</dd></div><div><dt>Quarantined versions shown</dt><dd>{status.quarantine.length}</dd></div></dl>
-          </article>
+        {feedback && <p role="status" className="operations-message is-error">{feedback.text}</p>}
+      </form>
+    </div> : <div className="operations-layout">
+      <aside className="ops-sidebar">
+        <nav className="ops-nav" aria-label="Operations sections">
+          <span className="nav-caption">Workspace</span>
+          {sections.map(([key, title]) => <a key={key} href={`#operations-${key}`} aria-current={section === key ? 'location' : undefined} onClick={() => setSection(key)}>{title}{key === 'approvals' && pending.length > 0 && <span>{pending.length}</span>}</a>)}
+        </nav>
+        <p className="ops-environment"><span aria-hidden="true" />{status.corpus === 'approved' ? 'Approved inventory' : 'Synthetic inventory'}<small>{label(status.role)} role</small></p>
+      </aside>
+      <div className="operations-body">
+        <section id="operations-overview" className="ops-section" aria-label="System status">
+          <header className="operations-title"><div><p className="section-kicker">Operations console</p><h1>Knowledge operations</h1></div><p className="system-line"><State value={status.database} text={`Database ${status.database}`} /><span>Provider · {status.provider}</span></p></header>
+          <div className="ops-metrics">
+            <div className="metric"><h2>Active knowledge release</h2>
+              {status.active ? <details className="release-label"><summary><strong>{activeRelease ? label(activeRelease.scenario) : 'Active release'}</strong> <code>{shortId(status.active)}</code></summary><code>{status.active}</code></details> : <p className="muted">Unavailable</p>}
+            </div>
+            <div className="metric"><h2>Indexed sources</h2><strong>{indexed?.count ?? '—'}</strong><small>Latest crawl · {status.inventory.length} active sources shown</small></div>
+            <div className="metric"><h2>Pending approvals</h2><strong>{pending.length}</strong><small>Rules in the current view</small></div>
+            <div className="metric"><h2>Quarantined knowledge</h2><strong>{status.quarantine.length}</strong><small>Versions in the current view</small></div>
+          </div>
+          <dl className="ops-health"><div><dt>Last successful refresh</dt><dd>{date(status.last_success, 'Pending')}</dd></div><div><dt>Worker last polled</dt><dd>{date(status.worker_last_poll)}</dd></div></dl>
+          <div className="lifecycle" aria-labelledby="lifecycle-heading">
+            <div className="ops-section-head"><div><h2 id="lifecycle-heading">Knowledge CI/CD lifecycle</h2><p className="muted">{latestJob ? `Latest refresh · ${label(latestJob.scenario)}` : 'No refresh recorded'}</p></div>{latestJob && <State value={latestJob.state} />}</div>
+            <ol>{steps.map(step => <li key={step.name}><strong>{step.name}</strong><small>{step.detail}</small></li>)}</ol>
+          </div>
         </section>
-        <section className="ops-card lifecycle" aria-labelledby="lifecycle-heading">
-          <h2 id="lifecycle-heading">Knowledge CI/CD lifecycle</h2>
-          <ol>{['Detect', 'Analyse', 'Compile', 'Validate', 'Approve', 'Publish'].map((step, index) => <li key={step}><span aria-hidden="true">{index + 1}</span>{step}</li>)}</ol>
-        </section>
-        <div className="operations-grid">
-          <section id="operations-releases" className="ops-card">
-            <div className="ops-section-head"><div><h2>Candidate releases</h2><p className="muted">Release history and regression validation</p></div><span className="count">{status.releases.length}</span></div>
-            {permits('review') && <label className="ops-field">Review rationale <input value={rationale} onChange={event => setRationale(event.target.value)} maxLength={300} /></label>}
-            {status.releases.length === 0 && <p className="muted">No releases are recorded.</p>}
-            {status.releases.map(release => <article key={release.release_id} className="ops-record">
-              <h3 className="record-head">{label(release.scenario)} <State value={release.state} text={`· ${label(release.state)}`} /></h3>
-              <p className="record-meta">{date(release.created_at)} <code>{release.release_id}</code></p>
-              {release.checks.length > 0 && <details className="disclosure"><summary>Regression checks · {release.checks.filter(check => check.passed).length}/{release.checks.length} passed</summary><ul className="operation-list">{release.checks.map(check => <li key={check.name}><State value={check.passed ? 'pass' : 'fail'} /> {check.name}</li>)}</ul></details>}
-              {status.review_items.filter(item => item.release_id === release.release_id).map(item => <div className="review-item" key={item.id}>
-                <div className="record-head"><h4 className="product-name">{item.product} · {label(item.kind)}</h4><State value={item.approval} /></div>
-                <details className="disclosure"><summary>{item.locator}</summary><blockquote>{item.excerpt}</blockquote><p className="record-meta">{item.source_url} · {item.source_version}</p><pre>{JSON.stringify(item.definition, null, 2)}</pre></details>
-                {permits('review') && item.approval === 'pending' && release.state === 'pending_approval' && <div className="ops-actions">{['approved', 'rejected'].map(decision => <button key={decision} type="button" className={decision === 'approved' ? 'primary-button' : 'secondary-button'} disabled={!rationale.trim() || busy} onClick={() => action(`/releases/${release.release_id}/review`, { item_id: item.id, decision, rationale })}>{decision === 'approved' ? 'Approve rule' : 'Reject rule'}</button>)}</div>}
-              </div>)}
-              {permits('publish') && release.state === 'pending_approval' && <button type="button" className="primary-button" disabled={busy} onClick={() => action(`/releases/${release.release_id}/activate`)}>Activate release</button>}
-              {permits('publish') && release.state === 'superseded' && <button type="button" className="secondary-button" disabled={busy} onClick={() => action(`/releases/${release.release_id}/rollback`)}>Attempt safe rollback</button>}
-            </article>)}
-          </section>
-          <section id="operations-refresh" className="ops-card">
-            <h2>Refresh coverage and impact</h2><p className="muted">Source attempts and recent policy changes</p>
-            {permits('refresh') && <div className="ops-actions">{status.corpus === 'local' && <label>Synthetic scenario <select value={scenario} onChange={event => setScenario(event.target.value)}>
-              {['original', 'baseline', 'updated', 'formatting', 'invalid', 'temporary', 'timeout', 'removed'].map(option => <option key={option}>{option}</option>)}
-            </select></label>}
-            <button type="button" className="primary-button" disabled={busy} onClick={() => action('/refresh', { scenario: status.corpus === 'approved' ? 'inventory' : scenario })}>Queue refresh</button></div>}
-            {status.coverage.length > 0 && <dl className="coverage">{status.coverage.map(entry => <div key={entry.status}><dt>{label(entry.status)}</dt><dd>{entry.count}</dd></div>)}</dl>}
-            {status.jobs.length === 0 && <p className="muted">No refresh jobs are recorded.</p>}
-            {status.jobs.map(job => <details className="disclosure" key={job.id}>
-              <summary>{job.scenario} · {job.state} · {job.impact?.changes?.length ?? 0} changes · {job.impact?.affected?.length ?? 0} impacted items</summary>
-              <p className="record-meta">{date(job.finished_at ?? job.created_at)} · {job.trigger}</p>
-              {job.impact?.changes?.map((change, index) => <p className="policy-change" key={index}><State value={change.kind} /> <span>{change.url}<small>{change.fields.join(', ')}</small></span></p>)}
-              <pre>{JSON.stringify(job.impact, null, 2)}</pre>
-            </details>)}
-            <details className="disclosure"><summary>Latest source attempts</summary>
-              {status.attempts.length === 0 && <p className="muted">No source attempts are recorded.</p>}
-              <ul className="operation-list">{status.attempts.map((attempt, index) => <li key={index}><State value={attempt.status} /> {attempt.canonical_url}<small>{attempt.reason && `${attempt.reason} · `}{attempt.request_count} requests · {date(attempt.checked_at)}</small></li>)}</ul>
-            </details>
-          </section>
-        </div>
-        <section id="operations-sources" className="ops-card">
-          <h2>Source inventory and audit</h2><p className="muted">The operations endpoint returns a bounded view of sources and recent activity.</p>
-          <details className="disclosure"><summary>Source inventory · {status.inventory.length}</summary>
-            {status.inventory.length === 0 && <p className="muted">No active-release sources are recorded.</p>}
-            <ul className="operation-list">{status.inventory.map(source => <li key={source.canonical_url}><State value={source.quarantined ? 'quarantined' : source.stale ? 'stale' : 'current'} /> {source.canonical_url}<small>Fetched {date(source.fetched_at)}{source.authority && ` · ${source.authority}`}</small></li>)}</ul>
-          </details>
+
+        <section id="operations-sources" className="ops-section">
+          <h2>Source inventory</h2><p className="muted">Active release and recent quarantined versions</p>
+          {status.inventory.length === 0 ? <p className="ops-empty">No active-release sources are recorded.</p> :
+            <div className="table-wrap" role="region" aria-label="Source inventory table" tabIndex={0}><table><thead><tr><th scope="col">Source</th><th scope="col">Fetched</th><th scope="col">Status</th></tr></thead>
+              <tbody>{status.inventory.map(source => <tr key={source.canonical_url}><th scope="row">{source.canonical_url}{source.authority && <small>{source.authority}</small>}</th><td>{date(source.fetched_at)}</td><td><State value={source.quarantined ? 'quarantined' : source.stale ? 'stale' : 'current'} /></td></tr>)}</tbody>
+            </table></div>}
           <details className="disclosure"><summary>Quarantined knowledge · {status.quarantine.length}</summary>
-            {status.quarantine.length === 0 && <p className="muted">No quarantined versions in this view.</p>}
-            <ul className="operation-list">{status.quarantine.map(item => <li key={item.version_id}>Version {item.version_id} · {item.reason}<small>{date(item.recorded_at)}</small></li>)}</ul>
+            {status.quarantine.length === 0 ? <p className="muted">No quarantined versions in this view.</p> :
+              <ul className="operation-list">{status.quarantine.map(item => <li key={item.version_id}>Version {item.version_id} · {item.reason}<small>{date(item.recorded_at)}</small></li>)}</ul>}
           </details>
-          <details className="disclosure"><summary>Activation and rollback history · {transitions.length}</summary><Audit events={transitions} /></details>
-          <details className="disclosure"><summary>Operation history · {status.audit.length}</summary><Audit events={status.audit} /></details>
         </section>
-      </>}
-    </div>
+
+        <section id="operations-refresh" className="ops-section">
+          <div className="ops-section-head"><div><h2>Refresh activity</h2><p className="muted">Coverage, recent policy changes, and source attempts</p></div>
+            {permits('refresh') && <div className="ops-actions">
+              {status.corpus === 'local' && <label>Synthetic scenario <select value={scenario} onChange={event => setScenario(event.target.value)}>
+                {['original', 'baseline', 'updated', 'formatting', 'invalid', 'temporary', 'timeout', 'removed'].map(option => <option key={option}>{option}</option>)}
+              </select></label>}
+              <button type="button" className="primary-button" disabled={busy} onClick={() => action('/refresh', { scenario: status.corpus === 'approved' ? 'inventory' : scenario })}>Queue refresh</button>
+            </div>}
+          </div>
+          {status.coverage.length > 0 && <dl className="coverage">{status.coverage.map(entry => <div key={entry.status}><dt>{label(entry.status)}</dt><dd>{entry.count}</dd></div>)}</dl>}
+          {status.jobs.length === 0 && <p className="ops-empty">No refresh jobs are recorded.</p>}
+          <div className="ops-list">{status.jobs.map(job => <details className="disclosure" key={job.id}>
+            <summary><span>{job.scenario} · {job.state} · {job.impact?.changes?.length ?? 0} changes · {job.impact?.affected?.length ?? 0} impacted items</span><small>{date(job.finished_at ?? job.created_at)}</small></summary>
+            <p className="record-meta">Triggered by {job.trigger}</p>
+            {job.impact?.changes?.map((change, index) => <p className="policy-change" key={index}><State value={change.kind} /> <span>{change.url}<small>{change.fields.join(', ')}</small></span></p>)}
+            <details className="raw-record"><summary>Raw refresh record</summary><pre>{JSON.stringify(job.impact, null, 2)}</pre></details>
+          </details>)}</div>
+          <details className="disclosure"><summary>Latest source attempts · {status.attempts.length}</summary>
+            {status.attempts.length === 0 ? <p className="muted">No source attempts are recorded.</p> :
+              <ul className="operation-list">{status.attempts.map((attempt, index) => <li key={index}><State value={attempt.status} /> {attempt.canonical_url}<small>{attempt.reason && `${attempt.reason} · `}{attempt.request_count} requests · {date(attempt.checked_at)}</small></li>)}</ul>}
+          </details>
+        </section>
+
+        <section id="operations-approvals" className="ops-section">
+          <div className="ops-section-head"><div><h2>Rule approvals</h2><p className="muted">Review the versioned evidence and exact rule before recording a decision.</p></div><span className="count">{pending.length} pending</span></div>
+          {permits('review') && <label className="ops-field">Review rationale <input value={rationale} onChange={event => setRationale(event.target.value)} maxLength={300} /></label>}
+          {!status.review_items.length && <p className="ops-empty">No rules in the review queue.</p>}
+          <div className="ops-list">{status.review_items.map(item => <article className="review-item" key={`${item.release_id}-${item.id}`}>
+            <div className="record-head"><div><h3 className="product-name">{item.product} · {label(item.kind)}</h3><p className="record-meta">Release <code title={item.release_id}>{shortId(item.release_id)}</code></p></div><State value={item.approval} /></div>
+            <details className="disclosure"><summary>{item.locator}</summary><blockquote>{item.excerpt}</blockquote><p className="record-meta">{item.source_url} · {item.source_version}</p><p className="record-meta">Release <code>{item.release_id}</code></p><pre>{JSON.stringify(item.definition, null, 2)}</pre></details>
+            {permits('review') && pending.includes(item) && <div className="ops-actions">{['approved', 'rejected'].map(decision => <button key={decision} type="button" className={decision === 'approved' ? 'primary-button' : 'secondary-button'} disabled={!rationale.trim() || busy} onClick={() => action(`/releases/${item.release_id}/review`, { item_id: item.id, decision, rationale })}>{decision === 'approved' ? 'Approve rule' : 'Reject rule'}</button>)}</div>}
+          </article>)}</div>
+        </section>
+
+        <section id="operations-releases" className="ops-section">
+          <div className="ops-section-head"><div><h2>Knowledge releases</h2><p className="muted">Candidate checks, activation and safe rollback</p></div><span className="count">{status.releases.length} releases</span></div>
+          {status.releases.length === 0 && <p className="ops-empty">No releases are recorded.</p>}
+          <div className="ops-list">{status.releases.map(release => <article key={release.release_id} className="ops-record">
+            <div className="record-head"><h3>{label(release.scenario)} <State value={release.state} text={`· ${label(release.state)}`} /></h3><small>{date(release.created_at)}</small></div>
+            <details className="release-label"><summary><code>{shortId(release.release_id)}</code> <span>Full release ID</span></summary><code>{release.release_id}</code></details>
+            {release.checks.length > 0 && <details className="disclosure"><summary>Regression checks · {release.checks.filter(check => check.passed).length}/{release.checks.length} passed</summary><ul className="operation-list">{release.checks.map(check => <li key={check.name}><State value={check.passed ? 'pass' : 'fail'} /> {check.name}</li>)}</ul></details>}
+            {permits('publish') && release.state === 'pending_approval' && <button type="button" className="primary-button" disabled={busy} onClick={() => action(`/releases/${release.release_id}/activate`)}>Activate release</button>}
+            {permits('publish') && release.state === 'superseded' && <button type="button" className="secondary-button" disabled={busy} onClick={() => action(`/releases/${release.release_id}/rollback`)}>Attempt safe rollback</button>}
+          </article>)}</div>
+        </section>
+
+        <section id="operations-audit" className="ops-section">
+          <h2>Audit history</h2><p className="muted">Recent actions recorded by the operations service</p>
+          <details className="disclosure"><summary>Activation and rollback history · {transitions.length}</summary><Audit events={transitions} /></details>
+          <details className="disclosure" open><summary>Operation history · {status.audit.length}</summary><Audit events={status.audit} /></details>
+        </section>
+      </div>
+      {feedback && <p role="status" className={`operations-message operations-toast${feedback.error ? ' is-error' : ''}`}>{feedback.text}</p>}
+    </div>}
   </main>
 }

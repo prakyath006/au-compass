@@ -14,12 +14,14 @@
   const panel = document.createElement('div')
   Object.assign(panel.style, { position: 'fixed', right: '16px', bottom: 'max(16px, env(safe-area-inset-bottom))', zIndex: '1000', display: 'grid', justifyItems: 'end', gap: '10px' })
   const button = document.createElement('button')
-  Object.assign(button.style, { color: 'white', background: '#39215a', border: '1px solid #815e99', borderRadius: '999px', padding: '11px 16px', minHeight: '48px', cursor: 'pointer', font: '650 14px system-ui, sans-serif', outlineOffset: '3px', boxShadow: '0 4px 15px #27173740', display: 'flex', gap: '8px', alignItems: 'center' })
+  Object.assign(button.style, { color: 'white', background: '#29163d', border: '1px solid #29163d', borderRadius: '8px', padding: '10px 13px', minHeight: '48px', cursor: 'pointer', font: '650 14px system-ui, sans-serif', outlineOffset: '3px', boxShadow: '0 4px 12px #27173730', display: 'flex', gap: '9px', alignItems: 'center' })
   button.type = 'button'
   const mark = document.createElement('span')
-  mark.textContent = '✦'
   mark.setAttribute('aria-hidden', 'true')
-  mark.style.color = '#ffd1a6'
+  Object.assign(mark.style, { display: 'grid', placeItems: 'center', width: '21px', height: '21px', borderRadius: '50%', border: '1px solid #f7d6ba' })
+  const needle = document.createElement('span')
+  Object.assign(needle.style, { width: '6px', height: '13px', clipPath: 'polygon(50% 0, 100% 50%, 50% 100%, 0 50%)', background: '#f58220', transform: 'rotate(39deg)' })
+  mark.append(needle)
   const label = document.createElement('span')
   const openLabel = script.dataset.label || 'Open AU Compass'
   label.textContent = openLabel
@@ -32,7 +34,7 @@
   frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms')
   frame.setAttribute('allow', `microphone ${source.origin}`)
   frame.referrerPolicy = 'no-referrer'
-  Object.assign(frame.style, { width: 'min(436px, calc(100vw - 32px))', height: 'min(660px, calc(100dvh - 94px - env(safe-area-inset-bottom)))', border: '1px solid #bda7d2', borderRadius: '16px', background: 'white', boxShadow: '0 12px 44px #2817383d' })
+  Object.assign(frame.style, { width: 'min(452px, calc(100vw - 32px))', height: 'min(637px, calc(100dvh - 94px - env(safe-area-inset-bottom)))', border: '1px solid #b9aca1', borderRadius: '9px', background: 'white', boxShadow: '0 12px 34px #28173830' })
   frame.hidden = true
   function close() {
     frame.hidden = true

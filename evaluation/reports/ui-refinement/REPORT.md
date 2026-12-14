@@ -1,5 +1,51 @@
 # AU Compass UI/UX refinement
 
+## Final brand-led redesign
+
+The previous verified design is recoverable at local commit `8001dc5502be6fcdb20686df5bac8c59eb27ddd6`. The final design is running in a separate production-style Compose project at [customer](http://127.0.0.1:55194/), [knowledge operations](http://127.0.0.1:55194/?admin=1), and [widget demonstration](http://127.0.0.1:55194/demo.html). The previous review stack remains at port `55183`. Both use synthetic fixtures.
+
+### Design references and decisions
+
+- AU Bank’s personal banking site groups entry points by products and services. The AU 0101 case study emphasises finding familiar banking tasks on mobile. AU Compass puts search beside a compact editorial photograph, with product comparison, eligibility, balances and fees, and banking terms as distinct entry points below. The photograph was generated for AU Compass and encoded as a local WebP. [AU Bank website](https://www.au.bank.in/) · [Ungrammary case study](https://www.ungrammary.com/work/ausmallfinancebank-fintech-uxuidesign-casestudy)
+- AU Bank’s public brand guidance explains its purple and orange palette and requires prior written permission to use the official logo. The prototype applies its own purple, orange and warm neutral palette using the AU Compass mark. The customer console and the neutral demonstration host retain the visible hackathon disclosure. [AU Bank brand identity and logo terms](https://www.au.bank.in/about-us/our-brand-identity)
+- The operations view uses compact secondary navigation and dense, readable lists. Desktop groups six destinations in a sidebar. Mobile uses a horizontally scrollable navigation row with single-line labels. The design uses a source table and dedicated activity, approval, release, and audit sections. [Linear interface refresh](https://linear.app/now/behind-the-latest-design-refresh) · [Vercel dashboard navigation](https://vercel.com/changelog/dashboard-navigation-redesign-rollout)
+
+### Visual comparison
+
+The previous welcome screen put a solid purple hero and a separate composer around a permanent conversation rail. The new welcome screen makes search part of the introduction and moves history into a compact disclosure. Comparison cells align the same source attributes across products. The operations overview replaces equally weighted cards with a summary strip, a lifecycle linked to the latest recorded refresh, and a source table. The neutral widget host uses the same typography and accent palette as the assistant. The iframe has its own close control and independently scrollable messages.
+
+| View | Previous refinement | Final desktop | Final laptop | Final mobile |
+| --- | --- | --- | --- | --- |
+| Customer welcome | [Desktop](screenshots/after-welcome-desktop.png) | [Desktop](brand-screenshots/welcome-desktop.png) | [Laptop](brand-screenshots/welcome-laptop.png) | [Mobile](brand-screenshots/welcome-mobile.png) |
+| Conversation and comparison | [Desktop](screenshots/after-customer-desktop.png) · [Mobile](screenshots/after-customer-mobile.png) | [Desktop](brand-screenshots/comparison-desktop.png) | [Laptop](brand-screenshots/comparison-laptop.png) | [Mobile](brand-screenshots/comparison-mobile.png) |
+| Knowledge Operations | [Desktop](screenshots/after-admin-desktop.png) · [Mobile](screenshots/after-admin-mobile.png) | [Desktop](brand-screenshots/operations-desktop.png) | [Laptop](brand-screenshots/operations-laptop.png) | [Mobile](brand-screenshots/operations-mobile.png) |
+| Embedded widget | [Desktop](screenshots/after-widget-desktop.png) · [Mobile](screenshots/after-widget-mobile.png) | [Desktop](brand-screenshots/widget-desktop.png) | [Laptop](brand-screenshots/widget-laptop.png) | [Mobile](brand-screenshots/widget-mobile.png) |
+| Eligibility and rule checks | | [Desktop](brand-screenshots/eligibility-desktop.png) | | [Mobile](brand-screenshots/eligibility-mobile.png) |
+| Fee calculation | | [Desktop](brand-screenshots/fee-calculation-desktop.png) | | [Mobile](brand-screenshots/fee-calculation-mobile.png) |
+| Expanded evidence | | [Desktop](brand-screenshots/expanded-evidence-desktop.png) | | [Mobile](brand-screenshots/expanded-evidence-mobile.png) |
+| Policy change, rule approval, release lifecycle | | [Policy change](brand-screenshots/policy-change-desktop.png) · [Rule review](brand-screenshots/rule-approval-desktop.png) · [Lifecycle after activation](brand-screenshots/release-lifecycle-desktop.png) | | [Rule review](brand-screenshots/rule-approval-mobile.png) |
+
+### Evidence and limitations
+
+- Customer evidence links use the claim citation IDs or rule evidence IDs supplied by the API. Comparison rows use source locators to align attributes. Financial values retain the backend’s text and precision. For an explicit minimum-balance question, the client can lead with the single claim backed by that locator while keeping the other claims as published conditions. Eligibility shows each evaluated condition and links to the cited rule text for alternatives and exceptions.
+- The current API supplies flat three-valued checks, amounts, claim text, and cited excerpts. A richer calculation explanation would require the API to expose typed formula inputs and explicit rule grouping. The redesign preserves the supporting source language and presents the returned amount and evaluated inputs.
+- The lifecycle shows reported refresh state, change count, candidate, regression results, review state, and activation where those records exist. The initial overview accurately shows that its last no-change job produced no candidate. The displayed source and queue counts reflect the endpoint’s bounded result sets.
+- Edge captures use 1440 × 900, 1280 × 800, and 390 × 844. The final capture runner measured page widths and widget frame widths. Source inventory tables use contained horizontal scrolling on narrow screens. Keyboard checks cover native controls, numbered citations, and return of focus after Escape or the widget’s own close button. Sampled body, muted, purple, orange-button, warm-accent, success, error, and focus colour combinations measured at least 6.38:1. Hindi text and synthetic microphone paths were exercised. Physical-device and dedicated screen-reader sessions remain unverified.
+
+### Final verification and Git status
+
+| Check | Result |
+| --- | --- |
+| Production-style Compose | Release frontend, backend, PostgreSQL/pgvector and fixture worker ran locally. The migration and fixture initializer completed. The production build served the original WebP and the three review routes on port `55194`. |
+| Backend pytest | **49 passed** across isolated databases. The G0/G1/G5 and database-error cohort ran 31 tests, G2 ran 9, G3 ran 3, and G4 ran 6. |
+| Edge Playwright | **11 passed**. G0 3, G1 1, G2 1, G3 3, and G4 including focused UI checks 3. G3 and G4 used the production-style Compose frontend. The G3 cross-origin stack allowed just the configured loopback demo in addition to its own origin. The unlisted host test was blocked. |
+| Operator rehearsal | A refresh user queued the change (HTTP 202). A reviewer approved six synthetic rules. A publisher activated the candidate (HTTP 200), and the server rejected activation of obsolete knowledge through rollback (HTTP 409). The new release remained active. Sign-out returned to the token prompt. |
+| Static checks | TypeScript, Vite production build, Docker frontend build, `node --check` for the standalone widget, Ruff lint and format check, and `git diff --check` passed. The frontend has no separate lint command. |
+
+The report links 22 final screenshots. The final changes are uncommitted on `feature/ui-ux-refinement` above the local recovery commit `8001dc5`. `main` remains at `0948061598592dad45f786a688ea420f555aba56`. Backend code, dependency declarations, lockfiles, and the release security configuration match the recovery checkpoint. No merge, push, cloud provisioning, live banking ingestion, or paid model calls occurred.
+
+### Previous refinement verification
+
 The refinement runs the verified G0–G5A application against synthetic fixtures. It starts from published commit `0948061598592dad45f786a688ea420f555aba56`. The review used the master engineering specification and the shortlisted Idea Phase presentation, including the guided customer journey, embedded widget, and knowledge operations concepts. Compile, Verify and Evolve continue to use the existing backend.
 
 ## Baseline and changes
