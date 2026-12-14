@@ -36,6 +36,11 @@ class Settings(BaseSettings):
     simulated_provider_latency_ms: int = Field(default=0, ge=0, le=15000)
     simulated_provider_fail_every: int = Field(default=0, ge=0, le=1000)
     simulated_provider_timeout: bool = False
+    telemetry_flush_seconds: float = Field(default=2.0, ge=0.2, le=60.0)
+    worker_heartbeat_max_age_seconds: int = Field(default=120, ge=10, le=86400)
+    refresh_max_age_seconds: int = Field(default=86400, ge=60, le=604800)
+    alert_error_rate_threshold: float = Field(default=0.05, ge=0.0, le=1.0)
+    model_spend_limit_usd: Decimal | None = Field(default=None, ge=0)
     retrieval_k: int = Field(default=8, ge=1, le=30)
     rrf_constant: int = Field(default=60, ge=1, le=1000)
     allow_provider_calls: bool = False

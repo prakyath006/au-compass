@@ -24,6 +24,7 @@ class Answer:
     traces: list[Execution] = field(default_factory=list)
     ranked: list[Citation] | None = None
     retrieved_ms: float | None = None
+    rule_ms: float | None = None
 
 
 def abstain() -> Answer:
@@ -431,6 +432,12 @@ def answer_g2(
     if len(products) > 4:
         return release, clarify("Please choose up to four products.")
     if intent in {"fee", "eligibility"}:
+        rule_started = perf_counter()
         graph = expand(connection, release, products, values, kinds={intent})
-        return release, reason(connection, release, products, intent, values, graph)
-    return release, discovery(connection, release, products, intent, values, lowered)
+        ans = reason(connection, release, products, intent, values, graph)
+        ans.rule_ms = round((perf_counter() - rule_started) * 1000, 3)
+        return release, ans
+    rule_started = perf_counter()
+    ans = discovery(connection, release, products, intent, values, lowered)
+    ans.rule_ms = round((perf_counter() - rule_started) * 1000, 3)
+    return release, ans

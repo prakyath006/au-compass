@@ -317,16 +317,26 @@ def main() -> None:
     )
     parser.add_argument("--release")
     parser.add_argument("--max-batches", type=int, default=1, choices=range(1, 101), metavar="1..100")
+    parser.add_argument(
+        "--operation",
+        choices=["initial_ingestion", "incremental_refresh"],
+        default=None,
+    )
     args = parser.parse_args()
     settings = Settings()
     provider = ModelAdapter(settings)
     engine = database_engine(settings)
+    op_type = args.operation
     try:
+        if op_type is None:
+            with engine.connect() as conn:
+                has_active = corpus_release(conn, "approved") is not None
+            op_type = "incremental_refresh" if has_active and args.release else "initial_ingestion"
         print(
             f"Indexed {index_embeddings(engine, provider, settings.embedding_batch_size, release_id=args.release, max_batches=args.max_batches)} approved chunks"
         )
     finally:
-        provider.log_usage()
+        provider.log_usage(engine=engine, corpus="approved", operation_type=op_type or "initial_ingestion")
         engine.dispose()
 
 

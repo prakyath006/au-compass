@@ -15,6 +15,8 @@ from openai import APITimeoutError, OpenAI
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.config import Settings
+from app.db import database_engine
+from app.observability import record_model_usage
 
 logger = logging.getLogger("uvicorn.error.compass.providers")
 
@@ -33,14 +35,20 @@ _TIMEOUTS = (TimeoutError, APITimeoutError, ConnectTimeoutError, ReadTimeoutErro
 @dataclass
 class Usage:
     requests: int = 0
+    calls_ok: int = 0
+    calls_failed: int = 0
+    retries: int = 0
+    duration_ms: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     embedding_tokens: int = 0
     speech_requests: int = 0
+    usage_source: str = "unavailable"
 
     def add(self, input_tokens: int, output_tokens: int = 0) -> None:
         self.input_tokens += input_tokens
         self.output_tokens += output_tokens
+        self.usage_source = "provider_reported"
 
 
 class EmbeddingProvider(Protocol):
@@ -120,6 +128,7 @@ class ModelAdapter:
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         vectors = []
+        started = perf_counter()
         try:
             for offset in range(0, len(texts), self.settings.embedding_batch_size):
                 batch = texts[offset : offset + self.settings.embedding_batch_size]
@@ -132,7 +141,10 @@ class ModelAdapter:
                     if [item.index for item in data] != list(range(len(batch))):
                         raise ProviderUnavailable("invalid embedding response indices")
                     vectors.extend(item.embedding for item in data)
-                    self.usage.embedding_tokens += answer.usage.prompt_tokens
+                    if getattr(answer, "usage", None) is not None:
+                        self.usage.embedding_tokens += answer.usage.prompt_tokens
+                        self.usage.usage_source = "provider_reported"
+                    self.usage.calls_ok += 1
                 else:
                     for item in batch:
                         self.usage.requests += 1
@@ -147,12 +159,19 @@ class ModelAdapter:
                         with response["body"] as stream:
                             decoded = json.loads(stream.read())
                         vectors.append(decoded["embedding"])
-                        self.usage.embedding_tokens += decoded.get("inputTextTokenCount", 0)
+                        if "inputTextTokenCount" in decoded:
+                            self.usage.embedding_tokens += decoded["inputTextTokenCount"]
+                            self.usage.usage_source = "provider_reported"
+                        self.usage.calls_ok += 1
             return [checked_vector(vector, self.dimensions) for vector in vectors]
         except _TIMEOUTS:
+            self.usage.calls_failed += 1
             raise ProviderTimeout("embedding provider timed out") from None
         except Exception:  # noqa: BLE001 - Never expose SDK request or response bodies.
+            self.usage.calls_failed += 1
             raise ProviderUnavailable("embedding provider request failed") from None
+        finally:
+            self.usage.duration_ms += round((perf_counter() - started) * 1000)
 
     def select_evidence(self, query: str, excerpts: list[dict[str, str]]) -> list[str]:
         instruction = (
@@ -162,6 +181,7 @@ class ModelAdapter:
         )
         payload = json.dumps({"question": query, "evidence": excerpts})
         self.usage.requests += 1
+        started = perf_counter()
         try:
             if self.settings.provider == "openai":
                 result = self.client.responses.create(
@@ -191,27 +211,77 @@ class ModelAdapter:
                 )
                 raw = "".join(block.get("text", "") for block in result["output"]["message"]["content"])
                 self.usage.add(result["usage"]["inputTokens"], result["usage"]["outputTokens"])
+            self.usage.calls_ok += 1
         except _TIMEOUTS:
+            self.usage.calls_failed += 1
             raise ProviderTimeout("answer provider timed out") from None
         except Exception:  # noqa: BLE001 - Never expose SDK request or response bodies.
+            self.usage.calls_failed += 1
             raise ProviderUnavailable("answer provider request failed") from None
+        finally:
+            self.usage.duration_ms += round((perf_counter() - started) * 1000)
         return validate_selection(raw, {excerpt["id"] for excerpt in excerpts})
 
-    def log_usage(self) -> None:
+    def log_usage(
+        self,
+        *,
+        engine=None,
+        telemetry=None,
+        corpus: str = "approved",
+        operation_type: str = "customer_interaction",
+        request_id: str | None = None,
+    ) -> None:
+        estimated = self.estimated_text_cost()
         logger.info(
             json.dumps(
                 {
                     "event": "model_usage",
                     "provider": self.settings.provider,
+                    "model_id": self.settings.generation_model or self.settings.embedding_model,
+                    "operation_type": operation_type,
+                    "usage_source": self.usage.usage_source,
                     "logical_requests": self.usage.requests,
+                    "calls_ok": self.usage.calls_ok,
+                    "calls_failed": self.usage.calls_failed,
+                    "retries": self.usage.retries,
+                    "duration_ms": self.usage.duration_ms,
                     "input_tokens": self.usage.input_tokens,
                     "output_tokens": self.usage.output_tokens,
                     "embedding_tokens": self.usage.embedding_tokens,
                     "speech_requests": self.usage.speech_requests,
-                    "estimated_cost_usd": self.estimated_text_cost(),
+                    "estimated_cost_usd": estimated,
                 }
             )
         )
+        if telemetry is not None or engine is not None:
+            model_id = (
+                self.settings.speech_model
+                if operation_type == "voice_transcription"
+                else self.settings.embedding_model
+                if self.usage.embedding_tokens and not self.usage.output_tokens
+                else self.settings.generation_model or self.settings.embedding_model
+            )
+            payload = {
+                "corpus": corpus,
+                "operation_type": operation_type,
+                "provider": self.settings.provider or "unknown",
+                "model_id": model_id or "unknown",
+                "usage_source": self.usage.usage_source,
+                "calls_ok": self.usage.calls_ok,
+                "calls_failed": self.usage.calls_failed,
+                "retries": self.usage.retries,
+                "input_tokens": self.usage.input_tokens,
+                "output_tokens": self.usage.output_tokens,
+                "embedding_tokens": self.usage.embedding_tokens,
+                "speech_requests": self.usage.speech_requests,
+                "duration_ms": self.usage.duration_ms,
+                "estimated_cost_usd": estimated,
+                "request_id": request_id,
+            }
+            if telemetry is not None:
+                telemetry.record_usage(**payload)
+            elif engine is not None:
+                record_model_usage(engine, **payload)
 
     def estimated_text_cost(self):
         rates = [
@@ -234,6 +304,7 @@ class ModelAdapter:
         if len(payload) > 16_000:
             raise ProviderUnavailable("model input exceeds the configured boundary")
         self.usage.requests += 1
+        started = perf_counter()
         try:
             if self.settings.provider == "openai":
                 result = self.client.responses.create(
@@ -245,6 +316,7 @@ class ModelAdapter:
                 )
                 if result.usage:
                     self.usage.add(result.usage.input_tokens, result.usage.output_tokens)
+                self.usage.calls_ok += 1
                 return result.output_text
             result = self.client.converse(
                 modelId=self.settings.generation_model,
@@ -253,11 +325,16 @@ class ModelAdapter:
                 inferenceConfig={"maxTokens": self.settings.max_output_tokens},
             )
             self.usage.add(result["usage"]["inputTokens"], result["usage"]["outputTokens"])
+            self.usage.calls_ok += 1
             return "".join(block.get("text", "") for block in result["output"]["message"]["content"])
         except _TIMEOUTS:
+            self.usage.calls_failed += 1
             raise ProviderTimeout("generation provider timed out") from None
         except Exception:  # noqa: BLE001 - Never expose provider payloads or endpoint details.
+            self.usage.calls_failed += 1
             raise ProviderUnavailable("generation provider request failed") from None
+        finally:
+            self.usage.duration_ms += round((perf_counter() - started) * 1000)
 
     def interpret(self, question: str, language: str) -> str:
         return self.complete(
@@ -277,14 +354,19 @@ class ModelAdapter:
         def request():
             self.usage.requests += 1
             self.usage.speech_requests += 1
+            started = perf_counter()
             try:
                 suffix = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/wav": "wav"}[media_type]
                 result = self.client.audio.transcriptions.create(
                     model=self.settings.speech_model, file=(f"recording.{suffix}", audio, media_type)
                 )
+                self.usage.calls_ok += 1
                 return result.text
             except Exception:  # noqa: BLE001 - Never expose uploaded audio or SDK errors.
+                self.usage.calls_failed += 1
                 raise ProviderUnavailable("speech provider request failed") from None
+            finally:
+                self.usage.duration_ms += round((perf_counter() - started) * 1000)
 
         return await asyncio.to_thread(request)
 
@@ -315,20 +397,27 @@ class SimulatedTestProvider:
         self.settings = settings
         self.model = "test-only:simulated"
         self.dimensions = max(3, settings.embedding_dimensions or 3)
-        self.usage = Usage()
+        self.usage = Usage(usage_source="synthetic")
 
     def _simulate_call(self) -> None:
         self.usage.requests += 1
         with self._counter_lock:
             SimulatedTestProvider._calls += 1
             call_number = SimulatedTestProvider._calls
-        if self.settings.simulated_provider_latency_ms > 0:
-            sleep(self.settings.simulated_provider_latency_ms / 1000.0)
-        if self.settings.simulated_provider_timeout:
-            raise ProviderTimeout("simulated test provider timed out")
-        fail_every = self.settings.simulated_provider_fail_every
-        if fail_every > 0 and call_number % fail_every == 0:
-            raise ProviderUnavailable("simulated transient provider failure")
+        started = perf_counter()
+        try:
+            if self.settings.simulated_provider_latency_ms > 0:
+                sleep(self.settings.simulated_provider_latency_ms / 1000.0)
+            if self.settings.simulated_provider_timeout:
+                self.usage.calls_failed += 1
+                raise ProviderTimeout("simulated test provider timed out")
+            fail_every = self.settings.simulated_provider_fail_every
+            if fail_every > 0 and call_number % fail_every == 0:
+                self.usage.calls_failed += 1
+                raise ProviderUnavailable("simulated transient provider failure")
+            self.usage.calls_ok += 1
+        finally:
+            self.usage.duration_ms += round((perf_counter() - started) * 1000)
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         self._simulate_call()
@@ -342,17 +431,50 @@ class SimulatedTestProvider:
         self._simulate_call()
         return question
 
-    def log_usage(self) -> None:
+    def log_usage(
+        self,
+        *,
+        engine=None,
+        telemetry=None,
+        corpus: str = "local",
+        operation_type: str = "customer_interaction",
+        request_id: str | None = None,
+    ) -> None:
         logger.info(
             json.dumps(
                 {
                     "event": "simulated_test_provider_usage",
                     "test_only": True,
+                    "operation_type": operation_type,
+                    "usage_source": "synthetic",
                     "logical_requests": self.usage.requests,
-                    "latency_ms": self.settings.simulated_provider_latency_ms,
+                    "calls_ok": self.usage.calls_ok,
+                    "calls_failed": self.usage.calls_failed,
+                    "duration_ms": self.usage.duration_ms,
                 }
             )
         )
+        payload = {
+            "corpus": corpus,
+            "operation_type": operation_type,
+            "provider": "test-only:simulated",
+            "model_id": "test-only:simulated",
+            "usage_source": "synthetic",
+            "calls_ok": self.usage.calls_ok,
+            "calls_failed": self.usage.calls_failed,
+            "retries": self.usage.retries,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "embedding_tokens": 0,
+            "speech_requests": 0,
+            "duration_ms": self.usage.duration_ms,
+            "estimated_cost_usd": None,
+            "request_id": request_id,
+        }
+        if telemetry is not None:
+            telemetry.record_usage(**payload)
+        elif engine is not None:
+            record_model_usage(engine, **payload)
 
 
 if __name__ == "__main__":
@@ -361,6 +483,7 @@ if __name__ == "__main__":
     parser.parse_args()
     settings = Settings()
     model = ModelAdapter(settings)
+    engine = database_engine(settings)
     started = perf_counter()
     try:
         [vector] = model.embed(["Canary record. The label is blue."])
@@ -384,4 +507,5 @@ if __name__ == "__main__":
             )
         )
     finally:
-        model.log_usage()
+        model.log_usage(engine=engine, corpus="approved", operation_type="canary")
+        engine.dispose()

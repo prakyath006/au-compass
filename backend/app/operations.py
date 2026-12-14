@@ -2,11 +2,15 @@ from hmac import compare_digest
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.evolve import TransitionError, activate, enqueue, review_item
+from app.g1_query import check_mode
 from app.model_adapters import ProviderUnavailable
+from app.observability import corpus_operations_health, evaluate_alerts, model_usage_summary, telemetry_window
 from app.providers import Transcriber
 from app.search import corpus_release
 from app.security import contains_sensitive_data, sanitize
@@ -36,7 +40,7 @@ class Review(Input):
     rationale: str = Field(min_length=1, max_length=300)
 
 
-def operations_router(engine, settings):
+def operations_router(engine, settings, *, telemetry=None):
     g4 = settings.retrieval_profile.startswith("g4-")
     corpus = "approved" if settings.retrieval_profile == "g4-approved" else "local"
     roles = {name: token.get_secret_value() for name, token in settings.admin_role_tokens.items()}
@@ -73,81 +77,162 @@ def operations_router(engine, settings):
 
     @admin.get("/status")
     def status(_role: str = Depends(authorize(None))):
-        with engine.connect() as conn:
-            active = corpus_release(conn, corpus)
+        if telemetry is not None:
+            telemetry.flush()
+        try:
+            check_mode(settings)
+            provider_ready = True
+        except ProviderUnavailable:
+            provider_ready = False
+        try:
+            with engine.connect() as conn:
+                active = corpus_release(conn, corpus)
 
-            def rows(sql, **params):
-                return [dict(row) for row in conn.execute(text(sql), params).mappings()]
+                def rows(sql, **params):
+                    return [dict(row) for row in conn.execute(text(sql), params).mappings()]
 
-            jobs = rows(
-                "SELECT * FROM refresh_jobs WHERE corpus=:corpus ORDER BY created_at DESC LIMIT 30",
-                corpus=corpus,
-            )
-            inventory = rows(
-                """
-                SELECT s.canonical_url,v.fetched_at,v.effective_date,v.snapshot->>'authority' AS authority,
-                       NOT EXISTS (SELECT 1 FROM fresh_source_versions f WHERE f.id=v.id) AS stale,
-                       EXISTS (SELECT 1 FROM source_quarantine q WHERE q.version_id=v.id) AS quarantined
-                FROM release_members rm JOIN source_versions v ON v.id=rm.source_version_id
-                JOIN sources s ON s.id=v.source_id WHERE rm.release_id=:active ORDER BY s.canonical_url LIMIT 200
-            """,
-                active=active,
-            )
-            runs = rows(
-                """SELECT a.canonical_url,a.kind,a.status,a.reason,a.request_count,a.checked_at,a.fetched_at,a.extracted
-                FROM crawl_attempts a WHERE a.run_id=:run ORDER BY a.kind,a.original_url LIMIT 200""",
-                run=next((job["crawl_run"] for job in jobs if job["crawl_run"]), None),
-            )
-            coverage = rows(
-                """SELECT a.status,count(*) AS count FROM crawl_attempts a
-                WHERE a.run_id=:run GROUP BY a.status ORDER BY a.status""",
-                run=next((job["crawl_run"] for job in jobs if job["crawl_run"]), None),
-            )
-            return {
-                "active": active,
-                "database": "ready",
-                "provider": settings.provider_mode,
-                "corpus": corpus,
-                "role": _role,
-                "worker_last_poll": conn.execute(
-                    text("SELECT checked_at FROM worker_heartbeat WHERE corpus=:corpus"), {"corpus": corpus}
-                ).scalar(),
-                "jobs": jobs,
-                "inventory": inventory,
-                "attempts": runs,
-                "coverage": coverage,
-                "last_success": conn.execute(
-                    text(
-                        "SELECT max(finished_at) FROM refresh_jobs WHERE state='complete' AND corpus=:corpus"
+                jobs = rows(
+                    "SELECT * FROM refresh_jobs WHERE corpus=:corpus ORDER BY created_at DESC LIMIT 30",
+                    corpus=corpus,
+                )
+                inventory = rows(
+                    """
+                    SELECT s.canonical_url,v.fetched_at,v.effective_date,v.snapshot->>'authority' AS authority,
+                           NOT EXISTS (SELECT 1 FROM fresh_source_versions f WHERE f.id=v.id) AS stale,
+                           EXISTS (SELECT 1 FROM source_quarantine q WHERE q.version_id=v.id) AS quarantined
+                    FROM release_members rm JOIN source_versions v ON v.id=rm.source_version_id
+                    JOIN sources s ON s.id=v.source_id WHERE rm.release_id=:active ORDER BY s.canonical_url LIMIT 200
+                """,
+                    active=active,
+                )
+                runs = rows(
+                    """SELECT a.canonical_url,a.kind,a.status,a.reason,a.request_count,a.checked_at,a.fetched_at,a.extracted
+                    FROM crawl_attempts a WHERE a.run_id=:run ORDER BY a.kind,a.original_url LIMIT 200""",
+                    run=next((job["crawl_run"] for job in jobs if job["crawl_run"]), None),
+                )
+                coverage = rows(
+                    """SELECT a.status,count(*) AS count FROM crawl_attempts a
+                    WHERE a.run_id=:run GROUP BY a.status ORDER BY a.status""",
+                    run=next((job["crawl_run"] for job in jobs if job["crawl_run"]), None),
+                )
+                health = corpus_operations_health(conn, corpus, active, settings)
+                tel_15m = telemetry_window(conn, corpus, 15)
+                tel_60m = telemetry_window(conn, corpus, 60)
+                usage = model_usage_summary(conn, corpus, settings)
+                alerts = evaluate_alerts(conn, corpus, settings, health, tel_15m, usage, provider_ready)
+                return {
+                    "active": active,
+                    "database": "ready",
+                    "provider": settings.provider_mode,
+                    "provider_ready": provider_ready,
+                    "corpus": corpus,
+                    "role": _role,
+                    "worker_last_poll": health["worker_health"]["last_poll"],
+                    "worker_health": health["worker_health"],
+                    "last_attempted_refresh": health["last_attempted_refresh"],
+                    "last_clean_refresh": health["last_clean_refresh"],
+                    "crawl_failures": health["crawl_failures"],
+                    "corpus_health": health["corpus_health"],
+                    "telemetry": {"window_15m": tel_15m, "window_60m": tel_60m},
+                    "model_usage": usage,
+                    "alerts": alerts,
+                    "jobs": jobs,
+                    "inventory": inventory,
+                    "attempts": runs,
+                    "coverage": coverage,
+                    "last_success": conn.execute(
+                        text(
+                            "SELECT max(finished_at) FROM refresh_jobs WHERE state='complete' AND corpus=:corpus"
+                        ),
+                        {"corpus": corpus},
+                    ).scalar(),
+                    "quarantine": rows(
+                        """SELECT q.* FROM source_quarantine q JOIN source_versions v ON v.id=q.version_id
+                                     JOIN sources s ON s.id=v.source_id WHERE s.approved_scope=:corpus ORDER BY recorded_at DESC LIMIT 100""",
+                        corpus=corpus,
                     ),
-                    {"corpus": corpus},
-                ).scalar(),
-                "quarantine": rows(
-                    """SELECT q.* FROM source_quarantine q JOIN source_versions v ON v.id=q.version_id
-                                 JOIN sources s ON s.id=v.source_id WHERE s.approved_scope=:corpus ORDER BY recorded_at DESC LIMIT 100""",
-                    corpus=corpus,
-                ),
-                "releases": rows(
-                    """SELECT l.* FROM release_lifecycle l JOIN releases r ON r.id=l.release_id
-                                WHERE r.corpus=:corpus ORDER BY l.created_at DESC LIMIT 30""",
-                    corpus=corpus,
-                ),
-                "audit": rows(
-                    "SELECT * FROM operations_audit WHERE corpus=:corpus ORDER BY id DESC LIMIT 50",
-                    corpus=corpus,
-                ),
-                "review_items": rows(
-                    """SELECT i.release_id,i.id,i.product,i.kind,i.approval,i.validation,
-                        i.payload->>'locator' AS locator,i.payload->>'source_url' AS source_url,i.payload->'definition' AS definition,
-                        c.body AS excerpt,v.content_hash AS source_version
-                        FROM knowledge_items i JOIN release_lifecycle l ON l.release_id=i.release_id
-                        JOIN releases r ON r.id=i.release_id JOIN evidence e ON e.id=i.evidence_id
-                        JOIN chunks c ON c.id=e.chunk_id JOIN source_versions v ON v.id=c.source_version_id
-                        WHERE r.corpus=:corpus AND l.state IN ('pending_approval','quarantined') AND i.id=ANY(l.required_reviews)
-                        ORDER BY l.created_at DESC,i.product,i.kind LIMIT 100""",
-                    corpus=corpus,
-                ),
-            }
+                    "releases": rows(
+                        """SELECT l.* FROM release_lifecycle l JOIN releases r ON r.id=l.release_id
+                                    WHERE r.corpus=:corpus ORDER BY l.created_at DESC LIMIT 30""",
+                        corpus=corpus,
+                    ),
+                    "audit": rows(
+                        "SELECT * FROM operations_audit WHERE corpus=:corpus ORDER BY id DESC LIMIT 50",
+                        corpus=corpus,
+                    ),
+                    "review_items": rows(
+                        """SELECT i.release_id,i.id,i.product,i.kind,i.approval,i.validation,
+                            i.payload->>'locator' AS locator,i.payload->>'source_url' AS source_url,i.payload->'definition' AS definition,
+                            c.body AS excerpt,v.content_hash AS source_version
+                            FROM knowledge_items i JOIN release_lifecycle l ON l.release_id=i.release_id
+                            JOIN releases r ON r.id=i.release_id JOIN evidence e ON e.id=i.evidence_id
+                            JOIN chunks c ON c.id=e.chunk_id JOIN source_versions v ON v.id=c.source_version_id
+                            WHERE r.corpus=:corpus AND l.state IN ('pending_approval','quarantined') AND i.id=ANY(l.required_reviews)
+                            ORDER BY l.created_at DESC,i.product,i.kind LIMIT 100""",
+                        corpus=corpus,
+                    ),
+                }
+        except SQLAlchemyError:
+            return JSONResponse(
+                {
+                    "database": "unavailable",
+                    "corpus": corpus,
+                    "role": _role,
+                    "alerts": [
+                        {
+                            "code": "database_unhealthy",
+                            "severity": "critical",
+                            "message": "Knowledge database is unavailable.",
+                            "metric_value": "unavailable",
+                            "threshold": "ready",
+                        }
+                    ],
+                },
+                status_code=503,
+            )
+
+    @admin.get("/alerts")
+    def alerts(_role: str = Depends(authorize(None))):
+        if telemetry is not None:
+            telemetry.flush()
+        try:
+            check_mode(settings)
+            provider_ready = True
+        except ProviderUnavailable:
+            provider_ready = False
+        try:
+            with engine.connect() as conn:
+                active = corpus_release(conn, corpus)
+                health = corpus_operations_health(conn, corpus, active, settings)
+                tel_15m = telemetry_window(conn, corpus, 15)
+                usage = model_usage_summary(conn, corpus, settings)
+                active_alerts = evaluate_alerts(conn, corpus, settings, health, tel_15m, usage, provider_ready)
+                return {
+                    "database": "ready",
+                    "provider_ready": provider_ready,
+                    "corpus": corpus,
+                    "worker_health": health["worker_health"],
+                    "corpus_health": health["corpus_health"],
+                    "alerts": active_alerts,
+                }
+        except SQLAlchemyError:
+            return JSONResponse(
+                {
+                    "database": "unavailable",
+                    "provider_ready": provider_ready,
+                    "corpus": corpus,
+                    "alerts": [
+                        {
+                            "code": "database_unhealthy",
+                            "severity": "critical",
+                            "message": "Knowledge database is unavailable.",
+                            "metric_value": "unavailable",
+                            "threshold": "ready",
+                        }
+                    ],
+                },
+                status_code=503,
+            )
 
     @admin.post("/refresh", status_code=202)
     def trigger(body: Refresh, role: str = Depends(authorize("refresh"))):

@@ -44,6 +44,7 @@ def test_initial_release_is_idempotent_and_sealed(engine):
             "0003_g2",
             "0004_g3",
             "0005_g4",
+            "0006_observability",
         }
         counts = connection.execute(
             text("""

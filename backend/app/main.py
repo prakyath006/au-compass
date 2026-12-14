@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from starlette.exceptions import HTTPException
 from starlette.middleware.cors import CORSMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -40,6 +41,7 @@ from app.g2_query import (
 )
 from app.knowledge import blocked_evidence
 from app.model_adapters import ModelAdapter, ProviderTimeout, ProviderUnavailable, SimulatedTestProvider
+from app.observability import TelemetryCollector
 from app.operations import operations_router, voice_router
 from app.retrieval import active_release, retrieve
 from app.security import contains_sensitive_data, sanitize
@@ -63,6 +65,7 @@ class RequestBoundary:
         max_queue: int = 0,
         wait_timeout: float = 4.0,
         trusted_proxies: list[str] | None = None,
+        telemetry: TelemetryCollector | None = None,
     ) -> None:
         self.app = app
         self.rate = rate
@@ -70,6 +73,7 @@ class RequestBoundary:
         self.max_queue = max_queue
         self.wait_timeout = wait_timeout
         self.trusted_networks = tuple(ip_network(cidr, strict=False) for cidr in (trusted_proxies or ()))
+        self.telemetry = telemetry
         self.minute = -1
         self.peers: dict[str, int] = {}
         self.total = 0
@@ -138,6 +142,7 @@ class RequestBoundary:
                     self.peers.clear()
                 peer = self._client_ip(scope)
                 if self.total >= self.rate * 8 or self.peers.get(peer, 0) >= self.rate:
+                    state["outcome"] = "request_limit"
                     response = error_response(
                         request_id, 429, "request_limit", "Too many requests. Try again shortly."
                     )
@@ -146,6 +151,7 @@ class RequestBoundary:
                     return
                 if self.slots.locked():
                     if self.waiting >= self.max_queue:
+                        state["outcome"] = "request_limit"
                         response = error_response(
                             request_id,
                             429,
@@ -163,6 +169,7 @@ class RequestBoundary:
                         await asyncio.wait_for(self.slots.acquire(), timeout=self.wait_timeout)
                         occupied = True
                     except TimeoutError:
+                        state["outcome"] = "admission_timeout"
                         response = error_response(
                             request_id,
                             503,
@@ -223,17 +230,37 @@ class RequestBoundary:
         finally:
             if occupied:
                 self.slots.release()
-            logger.info(
-                json.dumps(
-                    {
-                        "event": "request_complete",
-                        "request_id": request_id,
-                        "status": status,
-                        "route": path if path in {QUERY_PATH, "/healthz", "/readyz"} else "other",
-                        "latency_ms": round((perf_counter() - started) * 1000),
-                    }
+            elapsed_ms = round((perf_counter() - started) * 1000, 2)
+            outcome = state.get("outcome", "error" if status >= 500 else "other")
+            retrieval_ms = float(state.get("retrieval_ms") or 0.0)
+            rule_ms = float(state.get("rule_ms") or 0.0)
+            model_ms = float(state.get("model_ms") or 0.0)
+            if self.telemetry is not None and path == QUERY_PATH:
+                self.telemetry.record_request(
+                    status=status,
+                    outcome=outcome,
+                    latency_ms=elapsed_ms,
+                    retrieval_ms=retrieval_ms,
+                    rule_ms=rule_ms,
+                    model_ms=model_ms,
+                    provider_failures=int(state.get("provider_failures") or 0),
+                    provider_retries=int(state.get("provider_retries") or 0),
                 )
-            )
+            log_record = {
+                "event": "request_complete",
+                "request_id": request_id,
+                "status": status,
+                "outcome": outcome,
+                "route": path if path in {QUERY_PATH, "/healthz", "/readyz"} else "other",
+                "latency_ms": round(elapsed_ms),
+            }
+            if path == QUERY_PATH:
+                log_record.update(
+                    retrieval_ms=round(retrieval_ms, 2),
+                    rule_ms=round(rule_ms, 2),
+                    model_ms=round(model_ms, 2),
+                )
+            logger.info(json.dumps(log_record))
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -243,6 +270,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     scoped = g4 or settings.retrieval_profile == "g3-local"
     corpus = "approved" if settings.retrieval_profile == "g4-approved" else "local"
     sessions = SharedSessions(engine, corpus) if g4 else Sessions()
+    telemetry = TelemetryCollector(engine, corpus, flush_seconds=settings.telemetry_flush_seconds)
 
     class Speech:
         async def transcribe(self, audio: bytes, *, media_type: str) -> str:
@@ -250,17 +278,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 return await model.transcribe(audio, media_type=media_type)
             finally:
-                model.log_usage()
+                model.log_usage(telemetry=telemetry, corpus=corpus, operation_type="voice_transcription")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         limiter = to_thread.current_default_thread_limiter()
         limiter.total_tokens = max(40, settings.max_in_flight_requests + 16)
-        yield
-        engine.dispose()
+        stop_flush = asyncio.Event()
+
+        async def periodic_flush():
+            while not stop_flush.is_set():
+                try:
+                    await asyncio.wait_for(stop_flush.wait(), timeout=settings.telemetry_flush_seconds)
+                except TimeoutError:
+                    await to_thread.run_sync(telemetry.flush)
+
+        task = asyncio.create_task(periodic_flush())
+        try:
+            yield
+        finally:
+            stop_flush.set()
+            await task
+            await to_thread.run_sync(telemetry.flush)
+            engine.dispose()
 
     app = FastAPI(title="AU Compass", version="0.1.0", lifespan=lifespan)
-    app.include_router(operations_router(engine, settings))
+    app.state.telemetry = telemetry
+    app.include_router(operations_router(engine, settings, telemetry=telemetry))
     app.include_router(
         voice_router(Speech() if corpus == "approved" and settings.allow_speech_calls else None)
     )
@@ -271,6 +315,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_queue=settings.max_queued_requests if g4 else 0,
         wait_timeout=settings.admission_wait_seconds,
         trusted_proxies=settings.trusted_proxy_cidrs,
+        telemetry=telemetry,
     )
     app.add_middleware(
         CORSMiddleware,
@@ -354,7 +399,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         def acquire(self, *, lock_shared: bool = True) -> Connection:
             if self.connection is None:
-                self.connection = engine.connect()
+                wait_started = perf_counter()
+                try:
+                    self.connection = engine.connect()
+                except SQLAlchemyTimeoutError:
+                    telemetry.record_db_checkout((perf_counter() - wait_started) * 1000, timed_out=True)
+                    raise
+                telemetry.record_db_checkout((perf_counter() - wait_started) * 1000)
             if lock_shared and not self.locked and scoped:
                 self.connection.execute(text("SELECT pg_advisory_lock_shared(:key)"), {"key": SAFETY_LOCK})
                 self.locked = True
@@ -435,8 +486,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request_id = request.state.request_id
         cleaned = sanitize(body.query)
         if not cleaned or len(cleaned) > MAX_QUERY_LENGTH:
+            request.state.outcome = "invalid_request"
             return error_response(request_id, 422, "invalid_request", "Send a valid query request.")
         if contains_sensitive_data(cleaned):
+            request.state.outcome = "sensitive_input"
             return error_response(
                 request_id, 422, "sensitive_input", "Remove sensitive information and try again."
             )
@@ -444,6 +497,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response_session = body.session_id or uuid4()
 
         def result(status, answer, release=None, citations=(), http_status=200, **extensions):
+            request.state.outcome = status
             claims = extensions.pop(
                 "claims", [Claim(text=citation.excerpt, citation_ids=[citation.id]) for citation in citations]
             )
@@ -500,6 +554,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     release, solution = answer_g2(
                         serving, rewritten, "en", settings, body.intent, values, corpus=corpus
                     )
+                    request.state.retrieval_ms = solution.retrieved_ms or 0.0
+                    request.state.rule_ms = solution.rule_ms or 0.0
                     sessions.remember(
                         response_session,
                         product,
@@ -608,6 +664,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 language=language,
                             )
                         solution = finalize_textual(serving, active, perm, cands, excerpts, avail, r_ms)
+                        request.state.retrieval_ms = solution.retrieved_ms or 0.0
                         if not _verify_final_citations(serving, active, solution):
                             solution = abstain()
                         return result(
@@ -674,6 +731,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 language=language,
                             )
                         solution = finalize_textual(serving, active, perm, cands, excerpts, avail, r_ms)
+                        request.state.retrieval_ms = solution.retrieved_ms or 0.0
                         if not _verify_final_citations(serving, active, solution):
                             solution = abstain()
                             final_valid = False
@@ -696,6 +754,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         active, solution = answer_g2(
                             serving, rewritten, "en", settings, body.intent, values, corpus=corpus
                         )
+                        request.state.retrieval_ms = solution.retrieved_ms or 0.0
+                        request.state.rule_ms = solution.rule_ms or 0.0
                         if not _verify_final_citations(serving, active, solution):
                             solution = abstain()
                             final_valid = False
@@ -721,7 +781,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         language=language,
                     )
                 finally:
-                    model.log_usage()
+                    request.state.model_ms = model.usage.duration_ms
+                    request.state.provider_failures = model.usage.calls_failed
+                    request.state.provider_retries = model.usage.retries
+                    model.log_usage(
+                        telemetry=telemetry,
+                        corpus=corpus,
+                        operation_type="customer_interaction",
+                        request_id=request_id,
+                    )
             if settings.retrieval_profile == "g2-local":
                 with engine.connect() as connection:
                     release, solution = answer_g2(

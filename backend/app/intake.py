@@ -125,15 +125,24 @@ def main():
     parser.add_argument("--limit", type=int, default=50)
     parser.add_argument("--after", type=int, default=0)
     parser.add_argument("--model", action="store_true")
+    parser.add_argument("--operation", choices=["initial_ingestion", "incremental_refresh"], default=None)
     args = parser.parse_args()
     settings = Settings()
     model = ModelAdapter(settings) if args.model else None
     engine = database_engine(settings)
+    op_type = args.operation
     try:
+        if op_type is None:
+            with engine.connect() as conn:
+                parent = conn.execute(
+                    text("SELECT parent_id FROM release_lifecycle WHERE release_id=:r"),
+                    {"r": args.release},
+                ).scalar_one_or_none()
+            op_type = "incremental_refresh" if parent else "initial_ingestion"
         print(json.dumps(compile_page(engine, args.release, limit=args.limit, after=args.after, model=model)))
     finally:
         if model:
-            model.log_usage()
+            model.log_usage(engine=engine, corpus="approved", operation_type=op_type or "initial_ingestion")
         engine.dispose()
 
 

@@ -1,0 +1,182 @@
+﻿{
+  "pre_fault_status": {
+    "corpus_health": {
+      "status": "healthy",
+      "active_release": "local-777fd39b5b976db21f03ddeb124578ac67cd9fc7d0e8dc846042182372fbe12b",
+      "indexed_sources": 9,
+      "stale_sources": 0,
+      "quarantined_sources": 0,
+      "failed_attempts": 0,
+      "http_403_count": 0,
+      "http_429_count": 0,
+      "excluded_count": 2,
+      "pending_reviews": 0
+    },
+    "worker_health": {
+      "status": "healthy",
+      "last_poll": "2026-12-14T19:52:23.447909+00:00",
+      "age_seconds": 89.1
+    },
+    "telemetry": {
+      "window_15m": {
+        "window_minutes": 15,
+        "scope": "deployment_aggregate",
+        "reporting_workers": 6,
+        "requests_total": 472,
+        "status_distribution": {
+          "2xx": 470,
+          "4xx": 0,
+          "5xx": 2,
+          "429": 0,
+          "503": 2
+        },
+        "outcomes": {
+          "answered": 396,
+          "clarification": 0,
+          "abstained": 74,
+          "unavailable": 2,
+          "sensitive_rejected": 0,
+          "admission_rejected": 0,
+          "admission_timeout": 0
+        },
+        "provider": {
+          "failures": 0,
+          "retries": 0,
+          "avg_model_ms": 0.0
+        },
+        "latency": {
+          "avg_request_ms": 356.7,
+          "max_request_ms": 4035,
+          "avg_retrieval_ms": 76.28,
+          "avg_rule_ms": 71.84
+        },
+        "database_pool": {
+          "checkouts": 470,
+          "avg_wait_ms": 28.084,
+          "max_wait_ms": 550.314,
+          "timeouts": 0
+        }
+      },
+      "window_60m": {
+        "window_minutes": 60,
+        "scope": "deployment_aggregate",
+        "reporting_workers": 6,
+        "requests_total": 472,
+        "status_distribution": {
+          "2xx": 470,
+          "4xx": 0,
+          "5xx": 2,
+          "429": 0,
+          "503": 2
+        },
+        "outcomes": {
+          "answered": 396,
+          "clarification": 0,
+          "abstained": 74,
+          "unavailable": 2,
+          "sensitive_rejected": 0,
+          "admission_rejected": 0,
+          "admission_timeout": 0
+        },
+        "provider": {
+          "failures": 0,
+          "retries": 0,
+          "avg_model_ms": 0.0
+        },
+        "latency": {
+          "avg_request_ms": 356.7,
+          "max_request_ms": 4035,
+          "avg_retrieval_ms": 76.28,
+          "avg_rule_ms": 71.84
+        },
+        "database_pool": {
+          "checkouts": 470,
+          "avg_wait_ms": 28.084,
+          "max_wait_ms": 550.314,
+          "timeouts": 0
+        }
+      }
+    },
+    "model_usage": {
+      "by_operation": [],
+      "estimated_provider_cost_usd": null,
+      "spend_limit_usd": null
+    },
+    "alerts": []
+  },
+  "log_privacy_scan": {
+    "backend_log_lines_checked": 621,
+    "request_complete_events_observed": 0,
+    "sample_request_complete_keys": [],
+    "sensitive_leak_matches": 0
+  },
+  "fault_backend_restart": {
+    "recovery_seconds": 2.542,
+    "post_restart_query_status": 200,
+    "deterministic_answer_preserved": true,
+    "telemetry_preserved_pre_restart_min": true,
+    "requests_total_after_restart": 474
+  },
+  "fault_db_outage": {
+    "readyz_while_down": 503,
+    "query_while_down": 503,
+    "query_down_error": null,
+    "admin_alerts_while_down": 503,
+    "admin_alerts_down_codes": [
+      "database_unhealthy"
+    ],
+    "pg_recovery_seconds": 0.422,
+    "http_recovery_seconds": 0.014,
+    "query_after_recovery": 200,
+    "deterministic_answer_after_recovery": true,
+    "alerts_after_recovery_codes": []
+  },
+  "fault_worker_interruption": {
+    "stale_worker_alerts_detected": [
+      "worker_heartbeat_stale"
+    ],
+    "duplicate_enqueue_blocked_status": 409,
+    "recovered_job_state": "complete",
+    "worker_recovery_seconds": 3.13,
+    "active_release_unchanged": true,
+    "quarantined_versions": 1,
+    "post_recovery_worker_health": "healthy",
+    "post_recovery_corpus_health": "degraded",
+    "alerts_after_invalid_scenario": [
+      "corpus_health_degraded"
+    ]
+  },
+  "dr_backup_restore": {
+    "backup_size_bytes": 83799,
+    "backup_duration_seconds": 0.187,
+    "restore_duration_seconds": 0.223,
+    "all_table_counts_exact_match": true,
+    "restored_table_counts": {
+      "source_versions": 15,
+      "evidence": 46,
+      "chunks": 46,
+      "knowledge_products": 8,
+      "knowledge_items": 39,
+      "knowledge_edges": 95,
+      "chunk_embeddings": 1,
+      "releases": 3,
+      "release_members": 23,
+      "release_lifecycle": 2,
+      "knowledge_reviews": 26,
+      "source_quarantine": 1,
+      "operations_audit": 4,
+      "telemetry_buckets": 12,
+      "model_usage_events": 0
+    },
+    "restored_indexes_count": 39,
+    "key_indexes_present": {
+      "chunks_search": true,
+      "chunk_embeddings_model": true,
+      "knowledge_lookup": true
+    },
+    "quarantined_versions_in_serving_view": 0,
+    "fresh_source_versions_after_ttl_expiry": 15,
+    "quarantined_or_stale_activation_blocked": true,
+    "quarantine_overlap_checked": true
+  }
+}

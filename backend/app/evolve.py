@@ -27,6 +27,7 @@ from app.crawl import Crawler, FixtureTransport, Manifest, NetworkTransport
 from app.db import database_engine
 from app.g2_seed import fixture_crawler
 from app.intake import proposes
+from app.observability import cleanup_observability
 from app.search import corpus_release
 
 SAFETY_LOCK = 7260331
@@ -525,6 +526,7 @@ def work_once(engine, supply: Callable[[str], Crawler], corpus="local"):
                     {"corpus": corpus},
                 )
                 cleanup_sessions(worker)
+                cleanup_observability(worker)
                 worker.execute(
                     text(
                         "UPDATE refresh_jobs SET state='queued',started_at=NULL WHERE state='running' AND corpus=:corpus"

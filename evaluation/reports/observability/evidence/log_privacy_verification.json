@@ -1,0 +1,25 @@
+{
+  "container": "au-compass-obs-backend-1",
+  "total_log_lines": 675,
+  "request_complete_events": 601,
+  "sensitive_pattern_hits": 0,
+  "sample_query_event": {
+    "event": "request_complete",
+    "request_id": "6937f4e5308142ecba683b20245beddf",
+    "status": 200,
+    "outcome": "answered",
+    "route": "/api/v1/query",
+    "latency_ms": 41,
+    "retrieval_ms": 17.02,
+    "rule_ms": 0.0,
+    "model_ms": 0.0
+  },
+  "sample_error_event": {
+    "event": "request_complete",
+    "request_id": "c7845293dc9944118997943a7856bd87",
+    "status": 503,
+    "outcome": "error",
+    "route": "/readyz",
+    "latency_ms": 4003
+  }
+}
