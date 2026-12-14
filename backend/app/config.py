@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     refresh_max_age_seconds: int = Field(default=86400, ge=60, le=604800)
     alert_error_rate_threshold: float = Field(default=0.05, ge=0.0, le=1.0)
     model_spend_limit_usd: Decimal | None = Field(default=None, ge=0)
+    gap_privacy_min_count: int = Field(default=3, ge=1, le=50)
+    feedback_token_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
     retrieval_k: int = Field(default=8, ge=1, le=30)
     rrf_constant: int = Field(default=60, ge=1, le=1000)
     allow_provider_calls: bool = False

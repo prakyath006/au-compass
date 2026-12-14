@@ -62,8 +62,24 @@ class QueryResponse(BaseModel):
     product_matches: list[ProductMatch] = Field(default_factory=list)
     execution_traces: list[Execution] = Field(default_factory=list)
     knowledge_release: str | None = None
+    answer_ref: UUID | None = None
     mode: Mode
     latency_ms: int = Field(ge=0)
+
+
+class FeedbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    session_id: UUID4
+    answer_ref: UUID4
+    rating: Literal["helpful", "not_helpful"]
+    reason: Literal[
+        "none",
+        "outdated_information",
+        "did_not_address_question",
+        "source_or_citation_issue",
+        "other",
+    ] = "none"
 
 
 class Readiness(BaseModel):

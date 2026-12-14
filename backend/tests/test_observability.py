@@ -148,6 +148,9 @@ def test_knowledge_operations_monitoring_corpus_health_and_alerts():
             conn.execute(
                 text("DELETE FROM model_usage_events WHERE corpus='local'")
             )
+            conn.execute(
+                text("DELETE FROM model_usage_totals WHERE corpus='local'")
+            )
         record_model_usage(
             engine,
             corpus="local",
@@ -224,6 +227,7 @@ def test_model_usage_accounting_separates_operations_and_usage_sources():
     try:
         with engine.begin() as conn:
             conn.execute(text("DELETE FROM model_usage_events WHERE corpus='approved'"))
+            conn.execute(text("DELETE FROM model_usage_totals WHERE corpus='approved'"))
 
         fake_usage = Mock(input_tokens=1000, output_tokens=500)
         fake_resp = Mock(output_text='{"evidence_ids":["1"]}', usage=fake_usage)

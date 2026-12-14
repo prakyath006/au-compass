@@ -22,11 +22,20 @@ interface QueryResponse {
   answer: string
   citations: Citation[]
   session_id: string
+  answer_ref?: string | null
   knowledge_release?: string
   language?: 'en' | 'hi' | 'hinglish'
   clarification?: string | null
   product_matches?: { product: string; satisfied: string[]; unsatisfied: string[]; unknown: string[] }[]
 }
+
+type FeedbackReason = 'outdated_information' | 'did_not_address_question' | 'source_or_citation_issue' | 'other'
+const feedbackReasons: { value: FeedbackReason; label: string }[] = [
+  { value: 'outdated_information', label: 'Information appears outdated' },
+  { value: 'did_not_address_question', label: 'Did not address question' },
+  { value: 'source_or_citation_issue', label: 'Source or citation issue' },
+  { value: 'other', label: 'Other predefined reason' },
+]
 
 type Language = 'en' | 'hi' | 'hinglish'
 const strings = {
@@ -60,6 +69,7 @@ function App() {
   const [language, setLanguage] = useState<Language | 'auto'>('auto')
   const [session, setSession] = useState<string | undefined>()
   const [history, setHistory] = useState<{ question: string; answer: string }[]>([])
+  const [feedback, setFeedback] = useState<'idle' | 'choosing' | 'sending' | 'sent' | 'error'>('idle')
   const resultPanel = useRef<HTMLDivElement>(null)
   const display = language === 'auto' ? (result.kind === 'response' ? result.data.language ?? 'en' : 'en') : language
   const copy = strings[display]
@@ -88,6 +98,7 @@ function App() {
     if (result.kind === 'loading' || !question.trim() || api === null) return
     const query = question.trim()
     setQuestion('')
+    setFeedback('idle')
     setResult({ kind: 'loading' })
 
     try {
@@ -113,6 +124,27 @@ function App() {
       }
     } catch {
       setResult({ kind: 'error', message: 'AU Compass could not reach the knowledge service. Try again.' })
+    }
+  }
+
+  async function sendFeedback(rating: 'helpful' | 'not_helpful', reason: 'none' | FeedbackReason = 'none') {
+    if (result.kind !== 'response' || !result.data.answer_ref || api === null) return
+    setFeedback('sending')
+    try {
+      const response = await fetch(`${api}/api/v1/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          session_id: result.data.session_id,
+          answer_ref: result.data.answer_ref,
+          rating,
+          reason,
+        }),
+        signal: AbortSignal.timeout(8_000),
+      })
+      setFeedback(response.ok ? 'sent' : 'error')
+    } catch {
+      setFeedback('error')
     }
   }
 
@@ -182,6 +214,29 @@ function App() {
                     </li>
                   ))}
                 </ol>
+              </div>
+            )}
+            {result.data.status === 'answered' && result.data.answer_ref && (
+              <div className="mt-4 border-t border-slate-200 pt-3 text-sm">
+                {feedback === 'sent' && <p role="status" className="text-slate-700">Feedback recorded. Thank you.</p>}
+                {feedback === 'error' && <p role="status" className="text-red-800">Could not record feedback.</p>}
+                {(feedback === 'idle' || feedback === 'sending') && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-slate-600">Was this answer helpful?</span>
+                    <button type="button" disabled={feedback === 'sending'} onClick={() => void sendFeedback('helpful')} className="rounded border px-2 py-1">Helpful</button>
+                    <button type="button" disabled={feedback === 'sending'} onClick={() => setFeedback('choosing')} className="rounded border px-2 py-1">Not helpful</button>
+                  </div>
+                )}
+                {feedback === 'choosing' && (
+                  <div className="space-y-2">
+                    <p className="text-slate-700">Select an issue reason (no free text):</p>
+                    <div className="flex flex-wrap gap-2">
+                      {feedbackReasons.map(item => (
+                        <button key={item.value} type="button" onClick={() => void sendFeedback('not_helpful', item.value)} className="rounded border px-2 py-1">{item.label}</button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </section>

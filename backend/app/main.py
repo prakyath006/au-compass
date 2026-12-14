@@ -22,7 +22,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.cors import CORSMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.api import MAX_QUERY_LENGTH, Claim, QueryRequest, QueryResponse, Readiness
+from app.api import MAX_QUERY_LENGTH, Claim, FeedbackRequest, QueryRequest, QueryResponse, Readiness
 from app.banking import Assessment
 from app.banking import Scope as BankingScope
 from app.config import Settings
@@ -39,6 +39,7 @@ from app.g2_query import (
     route,
     values_from_text,
 )
+from app.gaps import classify_gap, issue_feedback_token, record_feedback
 from app.knowledge import blocked_evidence
 from app.model_adapters import ModelAdapter, ProviderTimeout, ProviderUnavailable, SimulatedTestProvider
 from app.observability import TelemetryCollector
@@ -135,7 +136,9 @@ class RequestBoundary:
             await send(message)
 
         try:
-            if self.rate and (path in {QUERY_PATH, "/api/v1/voice"} or path.startswith("/api/v1/admin/")):
+            if self.rate and (
+                path in {QUERY_PATH, "/api/v1/voice", "/api/v1/feedback"} or path.startswith("/api/v1/admin/")
+            ):
                 minute = int(monotonic() // 60)
                 if minute != self.minute:
                     self.minute, self.total = minute, 0
@@ -143,6 +146,8 @@ class RequestBoundary:
                 peer = self._client_ip(scope)
                 if self.total >= self.rate * 8 or self.peers.get(peer, 0) >= self.rate:
                     state["outcome"] = "request_limit"
+                    if path == QUERY_PATH:
+                        state["gap"] = ("infrastructure_error", "unknown", "unknown", "admission_limit", None)
                     response = error_response(
                         request_id, 429, "request_limit", "Too many requests. Try again shortly."
                     )
@@ -152,6 +157,8 @@ class RequestBoundary:
                 if self.slots.locked():
                     if self.waiting >= self.max_queue:
                         state["outcome"] = "request_limit"
+                        if path == QUERY_PATH:
+                            state["gap"] = ("infrastructure_error", "unknown", "unknown", "admission_limit", None)
                         response = error_response(
                             request_id,
                             429,
@@ -170,6 +177,8 @@ class RequestBoundary:
                         occupied = True
                     except TimeoutError:
                         state["outcome"] = "admission_timeout"
+                        if path == QUERY_PATH:
+                            state["gap"] = ("infrastructure_error", "unknown", "unknown", "admission_timeout", None)
                         response = error_response(
                             request_id,
                             503,
@@ -188,7 +197,9 @@ class RequestBoundary:
                     self.peers[peer] = self.peers.get(peer, 0) + 1
                     await self.slots.acquire()
                     occupied = True
-            if scope["method"] == "POST" and (path == QUERY_PATH or path.startswith("/api/v1/admin/")):
+            if scope["method"] == "POST" and (
+                path in {QUERY_PATH, "/api/v1/feedback"} or path.startswith("/api/v1/admin/")
+            ):
                 payload = bytearray()
                 while True:
                     event = await receive()
@@ -246,6 +257,17 @@ class RequestBoundary:
                     provider_failures=int(state.get("provider_failures") or 0),
                     provider_retries=int(state.get("provider_retries") or 0),
                 )
+                gap_info = state.get("gap")
+                if gap_info is None and status >= 500:
+                    gap_info = ("infrastructure_error", "unknown", "unknown", "internal_error", None)
+                if gap_info is not None:
+                    self.telemetry.record_gap(
+                        category=gap_info[0],
+                        product=gap_info[1],
+                        intent=gap_info[2],
+                        reason_code=gap_info[3],
+                        release_id=gap_info[4],
+                    )
             log_record = {
                 "event": "request_complete",
                 "request_id": request_id,
@@ -484,12 +506,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         fence: Annotated[ServingFence, Depends(serving_fence)],
     ) -> QueryResponse | JSONResponse:
         request_id = request.state.request_id
+
+        def mark_gap(reason_code: str, *, product: str | None = None, intent: str | None = None, release_id: str | None = None):
+            cat, prod, req_intent, code = classify_gap(reason_code, product=product, intent=intent)
+            request.state.gap = (cat, prod, req_intent, code, release_id)
+
         cleaned = sanitize(body.query)
         if not cleaned or len(cleaned) > MAX_QUERY_LENGTH:
             request.state.outcome = "invalid_request"
             return error_response(request_id, 422, "invalid_request", "Send a valid query request.")
         if contains_sensitive_data(cleaned):
             request.state.outcome = "sensitive_input"
+            mark_gap("sensitive_pattern")
             return error_response(
                 request_id, 422, "sensitive_input", "Remove sensitive information and try again."
             )
@@ -527,6 +555,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     serving = fence.acquire(lock_shared=True)
                     active = ready_release(serving, settings)
                     if not active:
+                        mark_gap("release_unavailable")
                         return result("unavailable", "The knowledge release is unavailable.", http_status=503)
                     response_session, prior, scope = sessions.get(body.session_id, serving)
                     rewritten, product, language = context_question(
@@ -534,6 +563,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
                     suspended = _suspended_products(serving, active)
                     if _is_product_suspended(suspended, prior, product, cleaned):
+                        mark_gap("suspended_product", product=product or prior, intent=body.intent, release_id=active)
                         return result(
                             "abstained",
                             "Information about this product is temporarily unavailable while a source change is reviewed.",
@@ -541,6 +571,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             language=language,
                         )
                     if not rewritten:
+                        mark_gap("ambiguous_product", intent=body.intent, release_id=active)
                         return result(
                             "clarification",
                             "Which indexed product are you asking about?",
@@ -551,6 +582,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     stated = values_from_text(cleaned.lower(), body.assessment).model_dump(exclude_none=True)
                     inherited = scope.model_dump(exclude_none=True) if product == prior else {}
                     values = Assessment.model_validate(inherited | stated)
+                    fast_intent = route(rewritten.lower(), body.intent)
                     release, solution = answer_g2(
                         serving, rewritten, "en", settings, body.intent, values, corpus=corpus
                     )
@@ -562,7 +594,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         BankingScope(branch=values.branch, channel=values.channel),
                         serving,
                     )
-                    if g4 and product:
+                    answer_ref = None
+                    if solution.status in {"answered", "partial"}:
+                        answer_ref = issue_feedback_token(
+                            serving,
+                            session_id=response_session,
+                            corpus=corpus,
+                            release_id=release or active,
+                            product=product,
+                            intent=fast_intent,
+                            status=solution.status,
+                            ttl_seconds=settings.feedback_token_ttl_seconds,
+                        )
+                    else:
+                        mark_gap(
+                            solution.gap_reason or ("clarification_needed" if solution.status == "clarification" else "insufficient_evidence"),
+                            product=product,
+                            intent=fast_intent,
+                            release_id=release or active,
+                        )
+                    if (g4 and product) or answer_ref is not None:
                         serving.commit()
                     return result(
                         solution.status,
@@ -574,12 +625,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         product_matches=solution.matches,
                         execution_traces=solution.traces,
                         language=language,
+                        answer_ref=answer_ref,
                     )
 
                 # External/simulated model path: never hold DB connections or SAFETY_LOCK during model I/O.
                 phase1 = fence.acquire(lock_shared=False)
                 active = ready_release(phase1, settings)
                 if not active:
+                    mark_gap("release_unavailable")
                     return result("unavailable", "The knowledge release is unavailable.", http_status=503)
                 response_session, prior, scope = sessions.get(body.session_id, phase1)
                 rewritten, product, language = context_question(phase1, active, cleaned, prior, body.language)
@@ -587,6 +640,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 fence.release()
 
                 if _is_product_suspended(suspended, prior, product, cleaned):
+                    mark_gap("suspended_product", product=product or prior, intent=body.intent, release_id=active)
                     return result(
                         "abstained",
                         "Information about this product is temporarily unavailable while a source change is reviewed.",
@@ -594,6 +648,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         language=language,
                     )
                 if not rewritten:
+                    mark_gap("ambiguous_product", intent=body.intent, release_id=active)
                     return result(
                         "clarification",
                         "Which indexed product are you asking about?",
@@ -618,6 +673,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             or not product
                             or product not in interpreted.lower()
                         ):
+                            mark_gap("interpretation_rejected", product=product, intent=body.intent, release_id=active)
                             return result(
                                 "abstained",
                                 "Could not safely interpret the question. Try stating the product and conditions explicitly.",
@@ -633,8 +689,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         phase3 = fence.acquire(lock_shared=False)
                         phase3_active = ready_release(phase3, settings)
                         if not phase3_active:
+                            mark_gap("release_unavailable")
                             return result("unavailable", "The knowledge release is unavailable.", http_status=503)
                         if phase3_active != active:
+                            mark_gap("release_changed", product=product, intent=body.intent, release_id=phase3_active)
                             return result("abstained", abstain().answer, phase3_active, language=language)
                         sq, perm, cands, excerpts, avail, r_ms = prepare_textual(
                             phase3,
@@ -653,10 +711,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         serving = fence.acquire(lock_shared=True)
                         current_active = ready_release(serving, settings)
                         if not current_active:
+                            mark_gap("release_unavailable")
                             return result("unavailable", "The knowledge release is unavailable.", http_status=503)
                         if current_active != active or _is_product_suspended(
                             _suspended_products(serving, active), prior, product, cleaned
                         ):
+                            mark_gap(
+                                "release_changed" if current_active != active else "suspended_product",
+                                product=product or prior,
+                                intent=body.intent,
+                                release_id=current_active,
+                            )
                             return result(
                                 "abstained",
                                 "Information about this product is temporarily unavailable while a source change is reviewed.",
@@ -666,7 +731,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         solution = finalize_textual(serving, active, perm, cands, excerpts, avail, r_ms)
                         request.state.retrieval_ms = solution.retrieved_ms or 0.0
                         if not _verify_final_citations(serving, active, solution):
-                            solution = abstain()
+                            solution = abstain("citation_verification_failed")
+                        answer_ref = None
+                        if solution.status in {"answered", "partial"}:
+                            answer_ref = issue_feedback_token(
+                                serving,
+                                session_id=response_session,
+                                corpus=corpus,
+                                release_id=active,
+                                product=product,
+                                intent=body.intent or "information",
+                                status=solution.status,
+                                ttl_seconds=settings.feedback_token_ttl_seconds,
+                            )
+                            serving.commit()
+                        else:
+                            mark_gap(
+                                solution.gap_reason or "insufficient_evidence",
+                                product=product,
+                                intent=body.intent or "information",
+                                release_id=active,
+                            )
                         return result(
                             solution.status,
                             solution.answer,
@@ -674,6 +759,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             solution.citations,
                             claims=solution.claims,
                             language=language,
+                            answer_ref=answer_ref,
                         )
 
                     stated = values_from_text(cleaned.lower(), body.assessment).model_dump(exclude_none=True)
@@ -681,6 +767,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     values = Assessment.model_validate(inherited | stated)
                     lowered = rewritten.lower()
                     if re.search(r"\b(?:ignore|pretend|guarantee|override)\b", lowered):
+                        mark_gap("policy_refusal", product=product, intent=body.intent, release_id=active)
                         return result("abstained", abstain().answer, active, language=language)
                     intent = route(lowered, body.intent)
 
@@ -700,8 +787,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         phase3 = fence.acquire(lock_shared=False)
                         phase3_active = ready_release(phase3, settings)
                         if not phase3_active:
+                            mark_gap("release_unavailable")
                             return result("unavailable", "The knowledge release is unavailable.", http_status=503)
                         if phase3_active != active:
+                            mark_gap("release_changed", product=product, intent=intent, release_id=phase3_active)
                             return result("abstained", abstain().answer, phase3_active, language=language)
                         _, perm, cands, excerpts, avail, r_ms = prepare_textual(
                             phase3,
@@ -720,10 +809,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         serving = fence.acquire(lock_shared=True)
                         current_active = ready_release(serving, settings)
                         if not current_active:
+                            mark_gap("release_unavailable")
                             return result("unavailable", "The knowledge release is unavailable.", http_status=503)
                         if current_active != active or _is_product_suspended(
                             _suspended_products(serving, active), prior, product, cleaned
                         ):
+                            mark_gap(
+                                "release_changed" if current_active != active else "suspended_product",
+                                product=product or prior,
+                                intent=intent,
+                                release_id=current_active,
+                            )
                             return result(
                                 "abstained",
                                 "Information about this product is temporarily unavailable while a source change is reviewed.",
@@ -733,7 +829,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         solution = finalize_textual(serving, active, perm, cands, excerpts, avail, r_ms)
                         request.state.retrieval_ms = solution.retrieved_ms or 0.0
                         if not _verify_final_citations(serving, active, solution):
-                            solution = abstain()
+                            solution = abstain("citation_verification_failed")
                             final_valid = False
                     else:
                         if settings.simulated_test_provider:
@@ -741,10 +837,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         serving = fence.acquire(lock_shared=True)
                         current_active = ready_release(serving, settings)
                         if not current_active:
+                            mark_gap("release_unavailable")
                             return result("unavailable", "The knowledge release is unavailable.", http_status=503)
                         if current_active != active or _is_product_suspended(
                             _suspended_products(serving, active), prior, product, cleaned
                         ):
+                            mark_gap(
+                                "release_changed" if current_active != active else "suspended_product",
+                                product=product or prior,
+                                intent=intent,
+                                release_id=current_active,
+                            )
                             return result(
                                 "abstained",
                                 "Information about this product is temporarily unavailable while a source change is reviewed.",
@@ -757,9 +860,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         request.state.retrieval_ms = solution.retrieved_ms or 0.0
                         request.state.rule_ms = solution.rule_ms or 0.0
                         if not _verify_final_citations(serving, active, solution):
-                            solution = abstain()
+                            solution = abstain("citation_verification_failed")
                             final_valid = False
 
+                    answer_ref = None
                     if final_valid:
                         sessions.remember(
                             response_session,
@@ -767,8 +871,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             BankingScope(branch=values.branch, channel=values.channel),
                             serving,
                         )
-                        if g4 and product:
-                            serving.commit()
+                    if solution.status in {"answered", "partial"}:
+                        answer_ref = issue_feedback_token(
+                            serving,
+                            session_id=response_session,
+                            corpus=corpus,
+                            release_id=active,
+                            product=product,
+                            intent=intent,
+                            status=solution.status,
+                            ttl_seconds=settings.feedback_token_ttl_seconds,
+                        )
+                    else:
+                        mark_gap(
+                            solution.gap_reason or ("clarification_needed" if solution.status == "clarification" else "insufficient_evidence"),
+                            product=product,
+                            intent=intent,
+                            release_id=active,
+                        )
+                    if (final_valid and g4 and product) or answer_ref is not None:
+                        serving.commit()
                     return result(
                         solution.status,
                         solution.answer,
@@ -779,6 +901,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         product_matches=solution.matches,
                         execution_traces=solution.traces,
                         language=language,
+                        answer_ref=answer_ref,
                     )
                 finally:
                     request.state.model_ms = model.usage.duration_ms
@@ -796,8 +919,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         connection, cleaned, body.language, settings, body.intent, body.assessment
                     )
                 if not release:
+                    mark_gap("release_unavailable")
                     return result(
                         "unavailable", "The selected knowledge release is unavailable.", http_status=503
+                    )
+                if solution.status in {"clarification", "abstained"}:
+                    mark_gap(
+                        solution.gap_reason or "insufficient_evidence",
+                        intent=body.intent,
+                        release_id=release,
                     )
                 return result(
                     solution.status,
@@ -821,12 +951,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             else:
                 release, citations = answer_g1(engine, settings, cleaned, body.language)
         except ProviderTimeout:
+            mark_gap("provider_failure", intent=body.intent)
             return result("unavailable", "The model provider request timed out.", http_status=503)
         except ProviderUnavailable:
+            mark_gap("provider_failure", intent=body.intent)
             return result("unavailable", "The selected live configuration is unavailable.", http_status=503)
         except SQLAlchemyError:
+            mark_gap("internal_error", intent=body.intent)
             return result("unavailable", "The knowledge store is unavailable.", http_status=503)
         if not release:
+            mark_gap("release_unavailable", intent=body.intent)
             return result("unavailable", "The selected knowledge release is unavailable.", http_status=503)
         if citations:
             return result(
@@ -837,6 +971,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if settings.retrieval_profile == "g1-approved"
             else "The synthetic sources do not support an answer to this question."
         )
+        mark_gap("missing_source", intent=body.intent, release_id=release)
         return result("abstained", message, release)
+
+    @app.post("/api/v1/feedback", status_code=201)
+    def submit_feedback(body: FeedbackRequest, request: Request):
+        request_id = request.state.request_id
+        if not scoped:
+            return error_response(
+                request_id, 503, "feedback_unavailable", "Feedback is unavailable in this profile."
+            )
+        try:
+            code, code_name, msg = record_feedback(
+                engine,
+                corpus=corpus,
+                session_id=body.session_id,
+                answer_ref=body.answer_ref,
+                rating=body.rating,
+                reason=body.reason,
+            )
+        except SQLAlchemyError:
+            request.state.outcome = "unavailable"
+            return error_response(request_id, 503, "unavailable", "Feedback store is unavailable.")
+        request.state.outcome = code_name
+        if code != 201:
+            return error_response(request_id, code, code_name, msg)
+        return {"status": "recorded", "request_id": request_id}
 
     return app

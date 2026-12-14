@@ -39,6 +39,11 @@ _NUMERIC_FIELDS = (
 )
 
 
+_MAX_BUFFERED_BUCKETS = 120
+_MAX_BUFFERED_GAP_BUCKETS = 250
+_MAX_BUFFERED_USAGE_EVENTS = 5_000
+
+
 def _empty_bucket() -> dict[str, float | int]:
     data: dict[str, float | int] = {field: 0 for field in _NUMERIC_FIELDS}
     data["request_ms_max"] = 0
@@ -56,8 +61,19 @@ class TelemetryCollector:
         self.worker_id = f"{socket.gethostname()}:{os.getpid()}:{uuid4().hex[:6]}"
         self._lock = Lock()
         self._buckets: dict[int, dict[str, float | int]] = defaultdict(_empty_bucket)
+        self._gap_buckets: dict[tuple[int, str, str, str, str, str], int] = defaultdict(int)
         self._usage_events: list[dict[str, object]] = []
+        self._dropped_buckets = 0
         self._last_flush = monotonic()
+
+    def _trim_buckets_locked(self) -> None:
+        while len(self._buckets) > _MAX_BUFFERED_BUCKETS:
+            oldest = min(self._buckets)
+            del self._buckets[oldest]
+            self._dropped_buckets += 1
+        while len(self._gap_buckets) > _MAX_BUFFERED_GAP_BUCKETS:
+            oldest_key = min(self._gap_buckets, key=lambda item: item[0])
+            del self._gap_buckets[oldest_key]
 
     def record_request(
         self,
@@ -105,9 +121,7 @@ class TelemetryCollector:
             bucket["retrieval_ms_sum"] += retrieval_ms
             bucket["rule_ms_sum"] += rule_ms
             bucket["model_ms_sum"] += model_ms
-            should_flush = (monotonic() - self._last_flush) >= self.flush_seconds
-        if should_flush:
-            self.flush()
+            self._trim_buckets_locked()
 
     def record_db_checkout(self, wait_ms: float, *, timed_out: bool = False) -> None:
         minute = int(datetime.now(UTC).timestamp() // 60)
@@ -118,6 +132,29 @@ class TelemetryCollector:
             bucket["db_wait_ms_max"] = max(float(bucket["db_wait_ms_max"]), wait_ms)
             if timed_out:
                 bucket["db_pool_timeouts"] += 1
+            self._trim_buckets_locked()
+
+    def record_gap(
+        self,
+        *,
+        release_id: str | None,
+        category: str,
+        product: str | None,
+        intent: str | None,
+        reason_code: str,
+    ) -> None:
+        minute = int(datetime.now(UTC).timestamp() // 60)
+        key = (
+            minute,
+            release_id or "none",
+            category,
+            product or "unknown",
+            intent or "unknown",
+            reason_code,
+        )
+        with self._lock:
+            self._gap_buckets[key] += 1
+            self._trim_buckets_locked()
 
     def record_usage(self, **event: object) -> None:
         if int(event.get("calls_ok") or 0) == 0 and int(event.get("calls_failed") or 0) == 0:
@@ -126,17 +163,19 @@ class TelemetryCollector:
         cost = row.get("estimated_cost_usd")
         row["estimated_cost_usd"] = Decimal(str(cost)) if cost is not None else None
         with self._lock:
-            if len(self._usage_events) < 5_000:
+            if len(self._usage_events) < _MAX_BUFFERED_USAGE_EVENTS:
                 self._usage_events.append(row)
 
     def flush(self) -> bool:
         with self._lock:
-            if not self._buckets and not self._usage_events:
+            if not self._buckets and not self._gap_buckets and not self._usage_events:
                 self._last_flush = monotonic()
                 return True
             pending = self._buckets
+            pending_gaps = self._gap_buckets
             pending_usage = self._usage_events
             self._buckets = defaultdict(_empty_bucket)
+            self._gap_buckets = defaultdict(int)
             self._usage_events = []
             self._last_flush = monotonic()
         try:
@@ -190,11 +229,39 @@ class TelemetryCollector:
                     """),
                         {"bucket_minute": minute, "worker_id": self.worker_id, "corpus": self.corpus, **data},
                     )
+                if pending_gaps:
+                    conn.execute(
+                        text("""
+                        INSERT INTO knowledge_gap_buckets (
+                            bucket_minute, worker_id, corpus, release_id, category, product, intent, reason_code, event_count, updated_at
+                        ) VALUES (
+                            :bucket_minute, :worker_id, :corpus, :release_id, :category, :product, :intent, :reason_code, :event_count, now()
+                        )
+                        ON CONFLICT (bucket_minute, worker_id, corpus, release_id, category, product, intent, reason_code)
+                        DO UPDATE SET
+                            event_count = knowledge_gap_buckets.event_count + excluded.event_count,
+                            updated_at = now()
+                    """),
+                        [
+                            {
+                                "bucket_minute": key[0],
+                                "worker_id": self.worker_id,
+                                "corpus": self.corpus,
+                                "release_id": key[1],
+                                "category": key[2],
+                                "product": key[3],
+                                "intent": key[4],
+                                "reason_code": key[5],
+                                "event_count": count,
+                            }
+                            for key, count in pending_gaps.items()
+                        ],
+                    )
                 if pending_usage:
                     _insert_model_usage_events(conn, pending_usage)
             return True
         except SQLAlchemyError:
-            # Re-queue counts on transient DB outage so telemetry is not silently lost.
+            # Re-queue counts on transient DB outage while keeping in-memory buffers bounded.
             with self._lock:
                 for minute, data in pending.items():
                     target = self._buckets[minute]
@@ -202,17 +269,28 @@ class TelemetryCollector:
                         target[field] += data[field]
                     target["request_ms_max"] = max(int(target["request_ms_max"]), int(data["request_ms_max"]))
                     target["db_wait_ms_max"] = max(float(target["db_wait_ms_max"]), float(data["db_wait_ms_max"]))
-                remaining = max(0, 5_000 - len(self._usage_events))
+                for gap_key, count in pending_gaps.items():
+                    self._gap_buckets[gap_key] += count
+                self._trim_buckets_locked()
+                remaining = max(0, _MAX_BUFFERED_USAGE_EVENTS - len(self._usage_events))
                 if remaining and pending_usage:
                     self._usage_events = pending_usage[:remaining] + self._usage_events
             return False
 
 
-def cleanup_observability(conn: Connection, *, retain_minutes: int = 1440, max_usage_rows: int = 10_000) -> None:
+def cleanup_observability(
+    conn: Connection,
+    *,
+    retain_minutes: int = 1440,
+    gap_retain_minutes: int = 10_080,
+    max_usage_rows: int = 10_000,
+    max_feedback_rows: int = 10_000,
+) -> None:
     if not conn.execute(text("SELECT pg_try_advisory_xact_lock(7260336)")).scalar_one():
         return
-    cutoff = int(datetime.now(UTC).timestamp() // 60) - retain_minutes
-    conn.execute(text("DELETE FROM telemetry_buckets WHERE bucket_minute < :cutoff"), {"cutoff": cutoff})
+    now_minute = int(datetime.now(UTC).timestamp() // 60)
+    conn.execute(text("DELETE FROM telemetry_buckets WHERE bucket_minute < :cutoff"), {"cutoff": now_minute - retain_minutes})
+    conn.execute(text("DELETE FROM knowledge_gap_buckets WHERE bucket_minute < :cutoff"), {"cutoff": now_minute - gap_retain_minutes})
     conn.execute(
         text("""
         DELETE FROM model_usage_events WHERE id IN (
@@ -220,6 +298,23 @@ def cleanup_observability(conn: Connection, *, retain_minutes: int = 1440, max_u
         )
     """),
         {"limit": max_usage_rows},
+    )
+    conn.execute(text("DELETE FROM answer_feedback_tokens WHERE expires_at <= now()"))
+    conn.execute(
+        text("""
+        DELETE FROM answer_feedback_tokens WHERE token_id IN (
+            SELECT token_id FROM answer_feedback_tokens ORDER BY created_at DESC, token_id DESC OFFSET :limit
+        )
+    """),
+        {"limit": max_feedback_rows},
+    )
+    conn.execute(
+        text("""
+        DELETE FROM answer_feedback_events WHERE id IN (
+            SELECT id FROM answer_feedback_events ORDER BY recorded_at DESC, id DESC OFFSET :limit
+        )
+    """),
+        {"limit": max_feedback_rows},
     )
 
 
@@ -237,6 +332,36 @@ def _insert_model_usage_events(conn: Connection, rows: list[dict[str, object]]) 
             :input_tokens, :output_tokens, :embedding_tokens, :speech_requests,
             :duration_ms, :estimated_cost_usd, :request_id
         )
+    """),
+        rows,
+    )
+    conn.execute(
+        text("""
+        INSERT INTO model_usage_totals (
+            corpus, operation_type, provider, model_id, usage_source,
+            calls_ok, calls_failed, retries,
+            input_tokens, output_tokens, embedding_tokens, speech_requests,
+            duration_ms, estimated_cost_usd, updated_at
+        ) VALUES (
+            :corpus, :operation_type, :provider, :model_id, :usage_source,
+            :calls_ok, :calls_failed, :retries,
+            :input_tokens, :output_tokens, :embedding_tokens, :speech_requests,
+            :duration_ms, :estimated_cost_usd, now()
+        )
+        ON CONFLICT (corpus, operation_type, provider, model_id, usage_source) DO UPDATE SET
+            calls_ok = model_usage_totals.calls_ok + excluded.calls_ok,
+            calls_failed = model_usage_totals.calls_failed + excluded.calls_failed,
+            retries = model_usage_totals.retries + excluded.retries,
+            input_tokens = model_usage_totals.input_tokens + excluded.input_tokens,
+            output_tokens = model_usage_totals.output_tokens + excluded.output_tokens,
+            embedding_tokens = model_usage_totals.embedding_tokens + excluded.embedding_tokens,
+            speech_requests = model_usage_totals.speech_requests + excluded.speech_requests,
+            duration_ms = model_usage_totals.duration_ms + excluded.duration_ms,
+            estimated_cost_usd = CASE
+                WHEN model_usage_totals.estimated_cost_usd IS NULL AND excluded.estimated_cost_usd IS NULL THEN NULL
+                ELSE COALESCE(model_usage_totals.estimated_cost_usd, 0) + COALESCE(excluded.estimated_cost_usd, 0)
+            END,
+            updated_at = now()
     """),
         rows,
     )
@@ -392,9 +517,8 @@ def model_usage_summary(conn: Connection, corpus: str, settings: Settings) -> di
                 COALESCE(SUM(embedding_tokens), 0) AS embedding_tokens,
                 COALESCE(SUM(speech_requests), 0) AS speech_requests,
                 COALESCE(SUM(duration_ms), 0) AS duration_ms,
-                SUM(estimated_cost_usd) AS estimated_cost_usd,
-                COUNT(*) FILTER (WHERE estimated_cost_usd IS NOT NULL) AS priced_events
-            FROM model_usage_events
+                SUM(estimated_cost_usd) AS estimated_cost_usd
+            FROM model_usage_totals
             WHERE corpus = :corpus
             GROUP BY operation_type, provider, model_id, usage_source
             ORDER BY operation_type, provider, model_id
@@ -661,7 +785,7 @@ def evaluate_alerts(
         )
 
     reqs = telemetry["requests_total"]
-    err_count = telemetry["status_distribution"]["5xx"] + telemetry["provider"]["failures"]
+    err_count = max(telemetry["status_distribution"]["5xx"], telemetry["provider"]["failures"])
     if reqs >= 10 and (err_count / reqs) > settings.alert_error_rate_threshold:
         alerts.append(
             {

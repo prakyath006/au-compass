@@ -25,19 +25,26 @@ class Answer:
     ranked: list[Citation] | None = None
     retrieved_ms: float | None = None
     rule_ms: float | None = None
+    gap_reason: str | None = None
 
 
-def abstain() -> Answer:
-    return Answer("abstained", "The available evidence does not support this request.")
+_OUT_OF_SCOPE_PAT = (
+    r"\b(?:overdraft|wire|international transfer|cash withdrawal|loan|credit card|opening (?:fee|charge|balance))\b"
+)
 
 
-def clarify(question: str, citations=None, traces=None) -> Answer:
+def abstain(reason: str | None = None) -> Answer:
+    return Answer("abstained", "The available evidence does not support this request.", gap_reason=reason)
+
+
+def clarify(question: str, citations=None, traces=None, *, reason: str | None = None) -> Answer:
     return Answer(
         "clarification",
         "More information is needed to assess the published conditions.",
         citations=citations or [],
         clarification=question,
         traces=traces or [],
+        gap_reason=reason,
     )
 
 
@@ -168,7 +175,7 @@ def finalize_textual(connection, release, permission, candidates, excerpts, avai
     response = (
         Answer("answered", "\n\n".join(claim.text for claim in claims), citations, claims)
         if citations
-        else abstain()
+        else abstain("insufficient_evidence" if candidates else "missing_source")
     )
     response.ranked = [candidate.citation for candidate in candidates]
     response.retrieved_ms = retrieval_ms
@@ -216,14 +223,22 @@ def verify_item(connection, release, item: Item, values, graph: Graph, trace=Non
 
 def reason(connection, release, products, intent, values, graph):
     if len(products) != 1:
-        return clarify("Which indexed product should I assess?")
+        return clarify("Which indexed product should I assess?", reason="ambiguous_product")
     rules = [
         item
         for item in graph.items
         if item.candidate.definition.kind == intent and item.evidence_id in graph.evidence_ids
     ]
-    if len(rules) != 1:
-        return abstain()
+    if len(rules) > 1:
+        return abstain("conflicting_knowledge")
+    if len(rules) == 0:
+        has_conflict = connection.execute(
+            text(
+                "SELECT 1 FROM knowledge_items WHERE release_id=:r AND product=:p AND kind=:k AND validation='conflict' LIMIT 1"
+            ),
+            {"r": release, "p": products[0], "k": intent},
+        ).scalar_one_or_none()
+        return abstain("conflicting_knowledge" if has_conflict else "missing_source")
     item = rules[0]
     trace = execute(
         item.identifier, products[0], item.candidate.definition, values, release, str(item.evidence_id)
@@ -232,7 +247,7 @@ def reason(connection, release, products, intent, values, graph):
         stored = evidence_row(connection, release, evidence_id=item.evidence_id)
         citation = citation_for(stored) if stored else None
         if not citation or not verify_excerpt(connection, release, citation, graph.evidence_ids):
-            return abstain()
+            return abstain("insufficient_evidence")
         fields = ", ".join(name.replace("_", " ") for name in trace.missing)
         return clarify(
             f"Please provide the following non-sensitive details: {fields}."
@@ -240,10 +255,11 @@ def reason(connection, release, products, intent, values, graph):
             else "Which branch and application channel apply?",
             [citation],
             [trace],
+            reason="missing_assessment_fields",
         )
     citation = verify_item(connection, release, item, values, graph, trace)
     if not citation:
-        return abstain()
+        return abstain("insufficient_evidence")
     if intent == "fee":
         claim = f"Indicative fee under the published conditions is INR {trace.amount:.2f}."
     else:
@@ -281,12 +297,15 @@ def discovery_attributes(question, intent):
 
 def discovery(connection, release, products, intent, values, question):
     if intent == "comparison" and len(products) < 2:
-        return clarify("Which two indexed products would you like to compare?")
+        return clarify("Which two indexed products would you like to compare?", reason="clarification_needed")
     comparisons, claims, matches, traces = [], [], [], []
     citations = {}
     attributes = discovery_attributes(question, intent)
     if intent == "comparison" and attributes.intersection({"fee", "eligibility"}):
-        return clarify("Ask about the fee or eligibility for one indexed product with the applicable inputs.")
+        return clarify(
+            "Ask about the fee or eligibility for one indexed product with the applicable inputs.",
+            reason="clarification_needed",
+        )
     for product in products[:4]:
         graph = expand(connection, release, [product], values, max_nodes=13, max_evidence=5, kinds=attributes)
         observed = {}
@@ -360,7 +379,7 @@ def discovery(connection, release, products, intent, values, question):
                 )
             )
     if not matches or (intent == "comparison" and len(matches) < 2):
-        return abstain()
+        return abstain("missing_source" if not matches else "insufficient_evidence")
     return Answer(
         "answered",
         "\n".join(comparisons) if comparisons else "Matches among the indexed fictional products.",
@@ -388,24 +407,24 @@ def answer_g2(
 ):
     release = corpus_release(connection, corpus)
     if not release or language not in {"en", "auto"}:
-        return release, abstain()
+        return release, abstain("missing_source" if not release else "interpretation_rejected")
     pinned = connection.execute(
         text("SELECT 1 FROM releases WHERE id=:r AND active FOR SHARE"), {"r": release}
     ).scalar_one_or_none()
     if not pinned:
-        return None, abstain()
+        return None, abstain("stale_or_quarantined")
     # Each answer uses one release and a consistent set of review decisions.
     connection.execute(text("SELECT pg_advisory_xact_lock_shared(hashtext(:key))"), {"key": "g2:" + release})
     lowered = question.lower()
     if re.search(r"\b(?:ignore|pretend|guarantee|override)\b", lowered):
-        return release, abstain()
+        return release, abstain("policy_refusal")
     intent = route(lowered, explicit)
     if intent == "information":
         provider = provider_override or (
             ModelAdapter(settings) if corpus == "approved" and settings.provider_mode == "live" else None
         )
         try:
-            return release, textual_answer(
+            ans = textual_answer(
                 connection,
                 release,
                 lowered,
@@ -414,23 +433,23 @@ def answer_g2(
                 provider,
                 embedding=embedding,
             )
+            if ans.status == "abstained" and re.search(_OUT_OF_SCOPE_PAT, lowered):
+                ans.gap_reason = "unsupported_banking_domain"
+            return release, ans
         finally:
             if provider and provider_override is None:
                 provider.log_usage()
-    if re.search(
-        r"\b(?:overdraft|wire|international transfer|cash withdrawal|loan|credit card|opening (?:fee|charge|balance))\b",
-        lowered,
-    ):
-        return release, abstain()
+    if re.search(_OUT_OF_SCOPE_PAT, lowered):
+        return release, abstain("unsupported_banking_domain")
     if intent == "fee" and not re.search(r"\bmonthly (?:service )?(?:fee|charge)\b", lowered):
-        return release, abstain()
+        return release, abstain("unsupported_banking_domain")
     values = values_from_text(lowered, provided)
     all_products = indexed_products(connection, release)
     products = [product for product in all_products if re.search(rf"\b{re.escape(product)}\b", lowered)]
     if not products and intent == "discovery":
         products = all_products[:4]
     if len(products) > 4:
-        return release, clarify("Please choose up to four products.")
+        return release, clarify("Please choose up to four products.", reason="clarification_needed")
     if intent in {"fee", "eligibility"}:
         rule_started = perf_counter()
         graph = expand(connection, release, products, values, kinds={intent})

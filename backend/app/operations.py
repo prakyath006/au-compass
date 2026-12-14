@@ -1,7 +1,7 @@
 from hmac import compare_digest
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.evolve import TransitionError, activate, enqueue, review_item
 from app.g1_query import check_mode
+from app.gaps import feedback_analytics_summary, gap_analytics_summary
 from app.model_adapters import ProviderUnavailable
 from app.observability import corpus_operations_health, evaluate_alerts, model_usage_summary, telemetry_window
 from app.providers import Transcriber
@@ -233,6 +234,94 @@ def operations_router(engine, settings, *, telemetry=None):
                 },
                 status_code=503,
             )
+
+    @admin.get("/gaps")
+    def gaps(
+        corpus_scope: Literal["current", "local", "approved", "all"] = Query(default="current", alias="corpus"),
+        minutes: int = Query(default=1440, ge=5, le=10080),
+        _role: str = Depends(authorize(None)),
+    ):
+        if telemetry is not None:
+            telemetry.flush()
+        try:
+            with engine.connect() as conn:
+                if corpus_scope == "all":
+                    local_active = corpus_release(conn, "local")
+                    approved_active = corpus_release(conn, "approved")
+                    return {
+                        "database": "ready",
+                        "separated_corpora": True,
+                        "local": gap_analytics_summary(
+                            conn,
+                            corpus="local",
+                            active_release=local_active,
+                            minutes=minutes,
+                            min_count=settings.gap_privacy_min_count,
+                            settings=settings,
+                        ),
+                        "approved": gap_analytics_summary(
+                            conn,
+                            corpus="approved",
+                            active_release=approved_active,
+                            minutes=minutes,
+                            min_count=settings.gap_privacy_min_count,
+                            settings=settings,
+                        ),
+                        "feedback": {
+                            "local": feedback_analytics_summary(
+                                conn, corpus="local", minutes=minutes, min_count=settings.gap_privacy_min_count
+                            ),
+                            "approved": feedback_analytics_summary(
+                                conn, corpus="approved", minutes=minutes, min_count=settings.gap_privacy_min_count
+                            ),
+                        },
+                    }
+                target = corpus if corpus_scope == "current" else corpus_scope
+                active = corpus_release(conn, target)
+                summary = gap_analytics_summary(
+                    conn,
+                    corpus=target,
+                    active_release=active,
+                    minutes=minutes,
+                    min_count=settings.gap_privacy_min_count,
+                    settings=settings,
+                )
+                summary["feedback"] = feedback_analytics_summary(
+                    conn, corpus=target, minutes=minutes, min_count=settings.gap_privacy_min_count
+                )
+                summary["separated_corpora"] = True
+                return summary
+        except SQLAlchemyError:
+            return JSONResponse({"database": "unavailable", "error": "database_unhealthy"}, status_code=503)
+
+    @admin.get("/feedback")
+    def feedback_summary(
+        corpus_scope: Literal["current", "local", "approved", "all"] = Query(default="current", alias="corpus"),
+        minutes: int = Query(default=1440, ge=5, le=10080),
+        _role: str = Depends(authorize(None)),
+    ):
+        if telemetry is not None:
+            telemetry.flush()
+        try:
+            with engine.connect() as conn:
+                if corpus_scope == "all":
+                    return {
+                        "separated_corpora": True,
+                        "local": feedback_analytics_summary(
+                            conn, corpus="local", minutes=minutes, min_count=settings.gap_privacy_min_count
+                        ),
+                        "approved": feedback_analytics_summary(
+                            conn, corpus="approved", minutes=minutes, min_count=settings.gap_privacy_min_count
+                        ),
+                    }
+                target = corpus if corpus_scope == "current" else corpus_scope
+                result = feedback_analytics_summary(
+                    conn, corpus=target, minutes=minutes, min_count=settings.gap_privacy_min_count
+                )
+                result["separated_corpora"] = True
+                return result
+        except SQLAlchemyError:
+            return JSONResponse({"database": "unavailable", "error": "database_unhealthy"}, status_code=503)
 
     @admin.post("/refresh", status_code=202)
     def trigger(body: Refresh, role: str = Depends(authorize("refresh"))):

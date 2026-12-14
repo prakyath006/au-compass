@@ -1,0 +1,221 @@
+﻿{
+  "query_checks": {
+    "answered_count": 3,
+    "clarification_statuses": [
+      "clarification",
+      "clarification"
+    ],
+    "out_of_scope_status": "abstained",
+    "insufficient_evidence_status": "abstained",
+    "missing_source_status": "abstained",
+    "sensitive_status": 422
+  },
+  "feedback_controls": {
+    "helpful_status": 201,
+    "duplicate_status": 409,
+    "cross_session_status": 403,
+    "not_helpful_status": 201,
+    "unauthenticated_admin_blocked": true
+  },
+  "admin_gaps_snapshot": {
+    "corpus": "local",
+    "measurement_scope": "fixture",
+    "window_minutes": 1440,
+    "privacy_min_group_count": 3,
+    "interactions": {
+      "requests_total": 9,
+      "total_eligible_interactions": 8,
+      "answered": 3,
+      "clarification": 2,
+      "abstained": 3,
+      "genuine_knowledge_gaps": 2,
+      "genuine_gap_rate": 0.25,
+      "non_gap_breakdown": {
+        "clarifications": 2,
+        "boundary_refusals": 2,
+        "infrastructure_errors": 0,
+        "sensitive_rejections": 1,
+        "unavailable": 0
+      }
+    },
+    "metric_definitions": {
+      "total_eligible_interactions": "answered + clarification + abstained (excludes 422/429/503)",
+      "genuine_gap_rate": "genuine_knowledge_gaps / total_eligible_interactions"
+    },
+    "categories": [
+      {
+        "category": "ambiguous_intent",
+        "count": 1,
+        "is_genuine_gap": false
+      },
+      {
+        "category": "insufficient_evidence",
+        "count": 1,
+        "is_genuine_gap": true
+      },
+      {
+        "category": "missing_parameters",
+        "count": 1,
+        "is_genuine_gap": false
+      },
+      {
+        "category": "missing_source",
+        "count": 1,
+        "is_genuine_gap": true
+      },
+      {
+        "category": "out_of_scope",
+        "count": 1,
+        "is_genuine_gap": false
+      },
+      {
+        "category": "sensitive_input",
+        "count": 1,
+        "is_genuine_gap": false
+      }
+    ],
+    "product_gaps": [
+      {
+        "product": "aggregated_small_groups",
+        "total_gaps": 1,
+        "suppressed_products": 1,
+        "categories": {}
+      }
+    ],
+    "release_trends": [
+      {
+        "release_id": "local-777fd39b5b976db21f03ddeb124578ac67cd9fc7d0e8dc846042182372fbe12b",
+        "genuine_gaps": 2,
+        "clarifications": 2,
+        "boundary_refusals": 1,
+        "infrastructure_errors": 0
+      }
+    ],
+    "coverage_limitations": {
+      "active_release": "local-777fd39b5b976db21f03ddeb124578ac67cd9fc7d0e8dc846042182372fbe12b",
+      "corpus_health": "healthy",
+      "indexed_sources": 9,
+      "stale_sources": 0,
+      "quarantined_sources": 0,
+      "excluded_sources": 2,
+      "pending_reviews": 0,
+      "supported_intents": [
+        "comparison",
+        "discovery",
+        "eligibility",
+        "fee",
+        "information"
+      ]
+    },
+    "advisory_workflow": {
+      "auto_apply_permitted": false,
+      "stages": [
+        "Observe",
+        "Categorise",
+        "Review",
+        "Investigate approved sources",
+        "Compile",
+        "Validate",
+        "Approve",
+        "Publish"
+      ],
+      "items": []
+    },
+    "feedback": {
+      "corpus": "local",
+      "measurement_scope": "fixture",
+      "window_minutes": 1440,
+      "authoritative": false,
+      "completed_answers": 3,
+      "feedback_submitted": 2,
+      "feedback_response_rate": 0.6667,
+      "helpful_count": 1,
+      "not_helpful_count": 1,
+      "helpful_rate": 0.5,
+      "denominators": {
+        "helpful_rate": "submitted_feedback_only",
+        "feedback_response_rate": "completed_answers"
+      },
+      "reasons": [
+        {
+          "reason": "none",
+          "count": 1
+        },
+        {
+          "reason": "outdated_information",
+          "count": 1
+        }
+      ],
+      "by_release": [
+        {
+          "release_id": "local-777fd39b5b976db21f03ddeb124578ac67cd9fc7d0e8dc846042182372fbe12b",
+          "submitted": 2,
+          "helpful": 1,
+          "not_helpful": 1,
+          "helpful_rate": 0.5
+        }
+      ],
+      "by_product": [
+        {
+          "product": "aggregated_small_groups",
+          "submitted": 2
+        }
+      ]
+    },
+    "separated_corpora": true
+  },
+  "admin_feedback_snapshot": {
+    "corpus": "local",
+    "measurement_scope": "fixture",
+    "window_minutes": 1440,
+    "authoritative": false,
+    "completed_answers": 3,
+    "feedback_submitted": 2,
+    "feedback_response_rate": 0.6667,
+    "helpful_count": 1,
+    "not_helpful_count": 1,
+    "helpful_rate": 0.5,
+    "denominators": {
+      "helpful_rate": "submitted_feedback_only",
+      "feedback_response_rate": "completed_answers"
+    },
+    "reasons": [
+      {
+        "reason": "none",
+        "count": 1
+      },
+      {
+        "reason": "outdated_information",
+        "count": 1
+      }
+    ],
+    "by_release": [
+      {
+        "release_id": "local-777fd39b5b976db21f03ddeb124578ac67cd9fc7d0e8dc846042182372fbe12b",
+        "submitted": 2,
+        "helpful": 1,
+        "not_helpful": 1,
+        "helpful_rate": 0.5
+      }
+    ],
+    "by_product": [
+      {
+        "product": "aggregated_small_groups",
+        "submitted": 2
+      }
+    ],
+    "separated_corpora": true
+  },
+  "safe_lifecycle_demo": {
+    "active_before": "local-777fd39b5b976db21f03ddeb124578ac67cd9fc7d0e8dc846042182372fbe12b",
+    "compiled_candidate": "local-ea231a2e3c4cda71622d569d26c79352132c4d39e7a1474e699cd5ce3b3f05c8",
+    "reviewed_items_count": 6,
+    "activated_release": "local-ea231a2e3c4cda71622d569d26c79352132c4d39e7a1474e699cd5ce3b3f05c8",
+    "feedback_authoritative": false,
+    "auto_apply_permitted": false,
+    "release_trends_count": 1
+  },
+  "log_privacy_scan": {
+    "sensitive_or_raw_question_leaks": 0
+  }
+}

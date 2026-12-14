@@ -11,11 +11,20 @@ type Status = {
   coverage: { status: string; count: number }[]; audit: { id: number; action: string; actor: string; target: string }[];
   quarantine: { version_id: number; reason: string }[];
 }
+type GapAnalytics = {
+  corpus: 'local' | 'approved'; measurement_scope: string;
+  interactions: { total_eligible_interactions: number; answered: number; clarification: number; abstained: number; genuine_knowledge_gaps: number; genuine_gap_rate: number };
+  categories: { category: string; count: number; is_genuine_gap: boolean }[];
+  product_gaps: { product: string; total_gaps: number }[];
+  advisory_workflow: { auto_apply_permitted: boolean; items: { priority: string; product: string; primary_gap_category: string; observed_count: number; recommended_next_step: string }[] };
+  feedback: { feedback_submitted: number; helpful_count: number; not_helpful_count: number; helpful_rate: number | null };
+}
 
 export function Admin() {
   const [entry, setEntry] = useState('')
   const [token, setToken] = useState('')
   const [status, setStatus] = useState<Status | null>(null)
+  const [gaps, setGaps] = useState<GapAnalytics | null>(null)
   const [scenario, setScenario] = useState('baseline')
   const [rationale, setRationale] = useState('')
   const [message, setMessage] = useState('')
@@ -34,14 +43,21 @@ export function Admin() {
   useEffect(() => {
     if (!token) return
     const timer = window.setInterval(() => {
-      void request('/status', undefined, token).then(setStatus).catch(() => setMessage('Could not refresh operations data.'))
+      void Promise.all([request('/status', undefined, token), request('/gaps', undefined, token)])
+        .then(([nextStatus, nextGaps]) => { setStatus(nextStatus); setGaps(nextGaps) })
+        .catch(() => setMessage('Could not refresh operations data.'))
     }, 2500)
     return () => window.clearInterval(timer)
   }, [token])
 
   async function signIn() {
     try {
-      setStatus(await request('/status', undefined, entry))
+      const [nextStatus, nextGaps] = await Promise.all([
+        request('/status', undefined, entry),
+        request('/gaps', undefined, entry),
+      ])
+      setStatus(nextStatus)
+      setGaps(nextGaps)
       setToken(entry)
       setEntry('')
       setMessage('')
@@ -51,7 +67,9 @@ export function Admin() {
   async function action(path: string, body: object = {}) {
     try {
       await request(path, body)
-      setStatus(await request('/status'))
+      const [nextStatus, nextGaps] = await Promise.all([request('/status'), request('/gaps')])
+      setStatus(nextStatus)
+      setGaps(nextGaps)
       setMessage('Action recorded.')
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Action failed.') }
   }
@@ -96,6 +114,12 @@ export function Admin() {
         <details><summary>Source inventory</summary>{status.inventory.map(source => <p key={source.canonical_url} className="break-all">{source.canonical_url} · {source.fetched_at} {source.authority ?? ''} {source.quarantined ? '· suspended' : source.stale ? '· stale' : ''}</p>)}</details>
         <details><summary>Operation history</summary>{status.audit.map(event => <p key={event.id} className="break-all">{event.action} · {event.actor} · {event.target}</p>)}</details>
       </section>
+      {gaps && <section className="rounded border bg-white p-4"><h2 className="text-lg font-semibold">Knowledge gaps and feedback</h2>
+        <p>Eligible interactions {gaps.interactions.total_eligible_interactions} · Answered {gaps.interactions.answered} · Clarified {gaps.interactions.clarification} · Abstained {gaps.interactions.abstained} · Genuine knowledge gaps {gaps.interactions.genuine_knowledge_gaps}</p>
+        <p>Submitted feedback {gaps.feedback.feedback_submitted} · Helpful {gaps.feedback.helpful_count} · Not helpful {gaps.feedback.not_helpful_count}{gaps.feedback.helpful_rate !== null ? ` · Helpful rate ${(gaps.feedback.helpful_rate * 100).toFixed(1)}%` : ''}</p>
+        {gaps.categories.length > 0 && <details><summary>Gap categories ({gaps.measurement_scope})</summary><ul>{gaps.categories.map(item => <li key={item.category}>{item.category}: {item.count} {item.is_genuine_gap ? '(genuine gap)' : '(non-gap)'}</li>)}</ul></details>}
+        {gaps.advisory_workflow.items.length > 0 && <details><summary>Advisory priorities (auto-apply disabled)</summary><ul>{gaps.advisory_workflow.items.map(item => <li key={item.product}>{item.priority} · {item.product} · {item.primary_gap_category} ({item.observed_count}) — {item.recommended_next_step}</li>)}</ul></details>}
+      </section>}
     </>}
   </main>
 }
