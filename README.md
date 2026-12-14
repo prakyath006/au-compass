@@ -140,6 +140,8 @@ docker compose --env-file .env -f compose.yaml -f deployment/compose.release.yam
 
 The release frontend serves the production bundle at `http://127.0.0.1:5173`. Use `/readyz` to check service readiness. Use a new Compose project or alternate frontend port when the development stack is running. The [integration runbook](docs/g4-integration.md), [AWS deployment plan](deployment/aws/README.md), and [G4 report](evaluation/reports/g4/REPORT.md) cover approved scope, providers and evidence.
 
+G4B uses OpenAI for live integration when organiser access is available. Follow the [live integration runbook](LIVE_INTEGRATION_RUNBOOK.md) for scope confirmation, model checks, review and benchmarking.
+
 ## Collaborating
 
 - Update your local `main` from `origin` before creating a short-lived `feature/...` branch.

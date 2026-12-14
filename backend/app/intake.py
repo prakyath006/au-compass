@@ -10,6 +10,7 @@ from app.compiler import _EVIDENCE, compile_candidates, structured_coverage
 from app.config import Settings
 from app.db import database_engine
 from app.model_adapters import ModelAdapter
+from app.security import contains_model_instructions
 from app.structured import source_section, table_definitions
 
 
@@ -22,6 +23,8 @@ def proposes(row, model=None):
     category = row["snapshot"].get("category")
     if not category or not row["product"]:
         return []
+    if contains_model_instructions(row["body"]):
+        raise ValueError("Evidence requires human review before structured extraction")
     definitions = table_definitions(source_section(row), row["effective_date"])
     extraction = "deterministic"
     if not definitions and model is not None and row["corpus"] == "approved":

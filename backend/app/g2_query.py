@@ -1,6 +1,7 @@
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal
+from time import perf_counter
 
 from sqlalchemy import text
 
@@ -21,10 +22,12 @@ class Answer:
     clarification: str | None = None
     matches: list[ProductMatch] = field(default_factory=list)
     traces: list[Execution] = field(default_factory=list)
+    ranked: list[Citation] | None = None
+    retrieved_ms: float | None = None
 
 
 def abstain() -> Answer:
-    return Answer("abstained", "The synthetic evidence does not support this request.")
+    return Answer("abstained", "The available evidence does not support this request.")
 
 
 def clarify(question: str, citations=None, traces=None) -> Answer:
@@ -115,15 +118,29 @@ def subject_words(value: str) -> set[str]:
     return {aliases.get(word, word) for word in re.findall(r"[a-z]+", value.lower()) if word not in filler}
 
 
-def textual_answer(connection, release, question, limit, constant, provider=None) -> Answer:
+def textual_answer(
+    connection, release, question, limit, constant, provider=None, *, vector_only=False, embedding=None
+) -> Answer:
     permission = permission_subject(question)
     search_question = question
     if permission and permission[1]:
         search_question = permission[0] + " " + " ".join(sorted(permission[1]))
-    semantic = (provider, provider.embed([search_question])[0]) if provider else None
-    candidates = search(
-        connection, release, search_question, limit=limit, constant=constant, semantic=semantic
+    semantic = (
+        (provider, embedding if embedding is not None else provider.embed([search_question])[0])
+        if provider
+        else None
     )
+    started = perf_counter()
+    candidates = search(
+        connection,
+        release,
+        search_question,
+        limit=limit,
+        constant=constant,
+        semantic=semantic,
+        vector_only=vector_only,
+    )
+    retrieval_ms = round((perf_counter() - started) * 1000, 3)
     available = frozenset(int(item.citation.id) for item in candidates)
     citations, claims = [], []
     excerpts = safe_evidence(candidates, search_question)
@@ -151,9 +168,14 @@ def textual_answer(connection, release, question, limit, constant, provider=None
         if verify_excerpt(connection, release, citation, available):
             citations.append(citation)
             claims.extend(Claim(text=sentence, citation_ids=[citation.id]) for sentence in sentences)
-    if not citations:
-        return abstain()
-    return Answer("answered", "\n\n".join(claim.text for claim in claims), citations, claims)
+    response = (
+        Answer("answered", "\n\n".join(claim.text for claim in claims), citations, claims)
+        if citations
+        else abstain()
+    )
+    response.ranked = [candidate.citation for candidate in candidates]
+    response.retrieved_ms = retrieval_ms
+    return response
 
 
 def verify_item(connection, release, item: Item, values, graph: Graph, trace=None):
@@ -334,7 +356,18 @@ def discovery(connection, release, products, intent, values, question):
     )
 
 
-def answer_g2(connection, question, language, settings, explicit=None, provided=None, *, corpus="local"):
+def answer_g2(
+    connection,
+    question,
+    language,
+    settings,
+    explicit=None,
+    provided=None,
+    *,
+    corpus="local",
+    provider_override=None,
+    embedding=None,
+):
     release = corpus_release(connection, corpus)
     if not release or language not in {"en", "auto"}:
         return release, abstain()
@@ -350,15 +383,21 @@ def answer_g2(connection, question, language, settings, explicit=None, provided=
         return release, abstain()
     intent = route(lowered, explicit)
     if intent == "information":
-        provider = (
+        provider = provider_override or (
             ModelAdapter(settings) if corpus == "approved" and settings.provider_mode == "live" else None
         )
         try:
             return release, textual_answer(
-                connection, release, lowered, settings.retrieval_k, settings.rrf_constant, provider
+                connection,
+                release,
+                lowered,
+                settings.retrieval_k,
+                settings.rrf_constant,
+                provider,
+                embedding=embedding,
             )
         finally:
-            if provider:
+            if provider and provider_override is None:
                 provider.log_usage()
     if re.search(
         r"\b(?:overdraft|wire|international transfer|cash withdrawal|loan|credit card|opening (?:fee|charge|balance))\b",

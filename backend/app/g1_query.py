@@ -46,7 +46,9 @@ def ready_release(connection, settings):
             text("""
             SELECT EXISTS (
                 SELECT 1 FROM serving_release_members rm JOIN chunks c ON c.source_version_id = rm.source_version_id
-                WHERE rm.release_id = :release AND NOT EXISTS (
+                JOIN source_versions v ON v.id=c.source_version_id
+                WHERE rm.release_id = :release AND (v.effective_date IS NULL OR v.effective_date <= CURRENT_DATE)
+                AND NOT EXISTS (
                     SELECT 1 FROM chunk_embeddings ce WHERE ce.chunk_id = c.id AND ce.model = :model
                     AND ce.dimensions = :dimensions AND NOT ce.test_only
                 )

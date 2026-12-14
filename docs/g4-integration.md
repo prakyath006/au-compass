@@ -1,5 +1,7 @@
 # G4 integration dependencies and runbook
 
+For G4B execution, use the [live integration runbook](../LIVE_INTEGRATION_RUNBOOK.md). The organiser update supersedes the earlier provider plan. OpenAI access is intended, and Bedrock support will not be supplied. The dependencies below reflect the G4 record.
+
 The challenge brief §3B allows AU Bank’s sitemap as the starting point for discovering and crawling authorised public pages. It also requires a full authorised inventory refresh within 24 hours and monitored admin refresh. The supplied brief does not identify a sitemap URL, an exact hostname allowlist, or the document scope on other hosts. A scoped manifest translating those permissions is the missing artifact. The approved crawl supports sitemap prefixes, explicit URLs, exclusions, robots checks and domain-checked redirects. Keep the crawler off until the manifest records the authorising reference and team-approved rate. Start with HTML terms, one financial table and one PDF from that scope.
 
 | Dependency | Observed availability | Human action |

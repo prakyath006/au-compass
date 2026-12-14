@@ -256,8 +256,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return
         try:
             with engine.connect() as connection:
-                connection.execute(text("SELECT pg_advisory_xact_lock_shared(:key)"), {"key": SAFETY_LOCK})
-                yield connection
+                connection.execute(text("SELECT pg_advisory_lock_shared(:key)"), {"key": SAFETY_LOCK})
+                try:
+                    yield connection
+                finally:
+                    # Session writes can commit before the reply without dropping the serving fence.
+                    try:
+                        connection.rollback()
+                        connection.execute(
+                            text("SELECT pg_advisory_unlock_shared(:key)"), {"key": SAFETY_LOCK}
+                        )
+                        connection.commit()
+                    except SQLAlchemyError:
+                        connection.invalidate()
         except SQLAlchemyError:
             raise HTTPException(503, "Knowledge store unavailable") from None
 
@@ -302,7 +313,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 active = ready_release(serving, settings)
                 if not active:
                     return result("unavailable", "The knowledge release is unavailable.", http_status=503)
-                response_session, prior, scope = sessions.get(body.session_id)
+                response_session, prior, scope = sessions.get(body.session_id, serving)
                 rewritten, product, language = context_question(
                     serving, active, cleaned, prior, body.language
                 )
@@ -379,8 +390,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     serving, rewritten, "en", settings, body.intent, values, corpus=corpus
                 )
                 sessions.remember(
-                    response_session, product, BankingScope(branch=values.branch, channel=values.channel)
+                    response_session,
+                    product,
+                    BankingScope(branch=values.branch, channel=values.channel),
+                    serving,
                 )
+                if g4 and product:
+                    serving.commit()
                 return result(
                     solution.status,
                     solution.answer,

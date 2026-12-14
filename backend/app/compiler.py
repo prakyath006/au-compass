@@ -15,6 +15,7 @@ from app.banking import Candidate, Definition, Expr, Fee, Scope, Value
 from app.config import Settings
 from app.db import database_engine
 from app.search import corpus_release
+from app.security import contains_model_instructions
 from app.structured import source_section, table_definitions
 
 # This finite document grammar validates the complete proposition, including qualifiers.
@@ -150,6 +151,8 @@ def validate_candidate(candidate: Candidate, row) -> str | None:
         return "missing evidence or product provenance mismatch"
     if candidate.definition.effective_date != row["effective_date"]:
         return "effective date differs from the explicit source date"
+    if contains_model_instructions(row["body"]):
+        return "evidence contains apparent model instructions"
     if candidate.extraction == "synthetic-candidate" and row["corpus"] != "local":
         return "synthetic candidate outside local corpus"
     if candidate.extraction == "structured-model":
@@ -451,6 +454,7 @@ def main():
     engine = database_engine(Settings())
     try:
         with engine.begin() as connection:
+            connection.execute(text("SELECT pg_advisory_xact_lock(7260331)"))
             release = corpus_release(connection, "local")
             if not release:
                 parser.error("no active local release")

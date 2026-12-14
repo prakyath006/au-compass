@@ -9,7 +9,8 @@ from typing import Protocol
 
 import boto3
 from botocore.config import Config
-from openai import OpenAI
+from botocore.exceptions import ConnectTimeoutError, ReadTimeoutError
+from openai import APITimeoutError, OpenAI
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.config import Settings
@@ -19,6 +20,13 @@ logger = logging.getLogger("uvicorn.error.compass.providers")
 
 class ProviderUnavailable(Exception):
     pass
+
+
+class ProviderTimeout(ProviderUnavailable):
+    pass
+
+
+_TIMEOUTS = (TimeoutError, APITimeoutError, ConnectTimeoutError, ReadTimeoutError)
 
 
 @dataclass
@@ -140,6 +148,8 @@ class ModelAdapter:
                         vectors.append(decoded["embedding"])
                         self.usage.embedding_tokens += decoded.get("inputTextTokenCount", 0)
             return [checked_vector(vector, self.dimensions) for vector in vectors]
+        except _TIMEOUTS:
+            raise ProviderTimeout("embedding provider timed out") from None
         except Exception:  # noqa: BLE001 - Never expose SDK request or response bodies.
             raise ProviderUnavailable("embedding provider request failed") from None
 
@@ -180,6 +190,8 @@ class ModelAdapter:
                 )
                 raw = "".join(block.get("text", "") for block in result["output"]["message"]["content"])
                 self.usage.add(result["usage"]["inputTokens"], result["usage"]["outputTokens"])
+        except _TIMEOUTS:
+            raise ProviderTimeout("answer provider timed out") from None
         except Exception:  # noqa: BLE001 - Never expose SDK request or response bodies.
             raise ProviderUnavailable("answer provider request failed") from None
         return validate_selection(raw, {excerpt["id"] for excerpt in excerpts})
@@ -241,6 +253,8 @@ class ModelAdapter:
             )
             self.usage.add(result["usage"]["inputTokens"], result["usage"]["outputTokens"])
             return "".join(block.get("text", "") for block in result["output"]["message"]["content"])
+        except _TIMEOUTS:
+            raise ProviderTimeout("generation provider timed out") from None
         except Exception:  # noqa: BLE001 - Never expose provider payloads or endpoint details.
             raise ProviderUnavailable("generation provider request failed") from None
 

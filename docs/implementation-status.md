@@ -35,3 +35,9 @@ The approved full-corpus inventory, production refresh service, approved interpr
 The G4 approved-inventory path reuses the scoped crawler and separates raw indexing from typed proposals. Simple HTML and PDF tables preserve exact locators. New categories within the typed schema come from the manifest, and review gates apply to proposals from both deterministic extraction and configured models. Transitive invalidation and a 24-hour freshness limit protect stale evidence across retrieval and execution. PostgreSQL shares bounded session context, and the operations API enforces separate monitoring, refresh, review and publication roles.
 
 The hardened release Compose configuration was exercised on loopback with PostgreSQL and pgvector. The Mumbai deployment plan and infrastructure template are prepared. No AWS deployment, authorised AU Bank source ingestion, paid canary, signed-off bank policy or final held-out evaluation has run. See the [G4 report](../evaluation/reports/g4/REPORT.md) and [integration dependencies](g4-integration.md).
+
+## G5A evaluation preparation
+
+The pinned comparative runner, reviewer template and split audit are ready for local rehearsal and later authorised evaluation. Development cases, adversarial evidence tests, isolated load and the knowledge lifecycle replay ran against the local stack. AU Compass’s live banking accuracy and both live baselines remain unmeasured. See the [G5A preparation report](../evaluation/reports/g5/PREPARATION_REPORT.md).
+
+The next implementation milestone is G4B, genuine banking integration. OpenAI access is intended by the organiser. Authorised source scope, model IDs, project credentials and spend approval are pending. See the [live integration runbook](../LIVE_INTEGRATION_RUNBOOK.md).

@@ -2,6 +2,7 @@ import argparse
 import json
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
@@ -10,6 +11,7 @@ from app.api import Citation
 from app.config import Settings
 from app.db import database_engine
 from app.model_adapters import EmbeddingProvider, ModelAdapter, checked_vector
+from app.security import contains_model_instructions
 
 _FILLER = frozenset(
     (  # noqa: SIM905
@@ -42,6 +44,7 @@ _IN_SCOPE = """
     JOIN source_versions v ON v.id = rm.source_version_id JOIN sources s ON s.id = v.source_id
     JOIN chunks c ON c.source_version_id = v.id JOIN evidence e ON e.chunk_id = c.id
     WHERE rm.release_id = :release AND s.approved_scope = r.corpus
+    AND (v.effective_date IS NULL OR v.effective_date <= CURRENT_DATE)
 """
 
 
@@ -166,7 +169,11 @@ def search(
 def safe_evidence(candidates: list[Candidate], question: str) -> list[Citation]:
     if re.search(r"\b(?:ignore|pretend|guarantee|always|never|override|no|not)\b", question, re.IGNORECASE):
         return []
-    supported = [candidate for candidate in candidates if candidate.supported]
+    supported = [
+        candidate
+        for candidate in candidates
+        if candidate.supported and not contains_model_instructions(candidate.citation.excerpt)
+    ]
     definition = re.fullmatch(r"(?:what is (?:a|an)|define) ([a-z][a-z ]+)[?.]?", question.lower())
     if definition:
         phrase = r"\b" + re.escape(definition[1].strip()) + r"\b"
@@ -177,6 +184,18 @@ def safe_evidence(candidates: list[Candidate], question: str) -> list[Citation]:
         return []
     if len({candidate.context for candidate in supported if candidate.context}) > 1:
         return []
+    if "balance" in terms_for(question):
+        amounts = {
+            Decimal(value.replace(",", ""))
+            for candidate in supported
+            for value in re.findall(
+                r"\bmonthly minimum balance is\s*(?:INR\s*|₹\s*)([0-9][0-9,]*(?:\.[0-9]{1,2})?)",
+                candidate.citation.excerpt,
+                re.IGNORECASE,
+            )
+        }
+        if len(amounts) > 1:
+            return []
     distinct = {}
     for candidate in supported:
         distinct.setdefault(candidate.citation.excerpt, candidate.citation)
@@ -203,6 +222,7 @@ def similarity(
         JOIN releases r ON r.id = rm.release_id JOIN source_versions v ON v.id = c.source_version_id
         JOIN sources s ON s.id = v.source_id AND s.approved_scope = r.corpus
         WHERE rm.release_id = :release AND ce.model = :model AND ce.dimensions = :dimensions
+          AND (v.effective_date IS NULL OR v.effective_date <= CURRENT_DATE)
           AND ce.test_only = :test AND (cardinality(CAST(:products AS text[])) = 0 OR c.product = ANY(CAST(:products AS text[])))
         ORDER BY ce.embedding <=> CAST(:vector AS vector), e.id LIMIT :limit
     """),

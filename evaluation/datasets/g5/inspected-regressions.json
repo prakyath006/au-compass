@@ -1,0 +1,12 @@
+[
+  {"id":"g0-balance","question":"What is the minimum balance for Bramble Savings?"},
+  {"id":"g0-unsupported","question":"What is the overdraft interest rate for Bramble Savings?"},
+  {"id":"g3-juniper-minimum","question":"What is the monthly minimum balance for Juniper Savings?"},
+  {"id":"g3-maple-minimum","question":"What is the monthly minimum balance for Maple Savings?"},
+  {"id":"g3-juniper-eligibility","question":"Am I eligible for Juniper Savings?"},
+  {"id":"g3-alder-eligibility","question":"What is the eligibility for Alder Savings?"},
+  {"id":"g3-joint-question","question":"Can I apply jointly?"},
+  {"id":"g3-joint-hindi","question":"Alder Savings संयुक्त आवेदन"},
+  {"id":"g3-product-comparison","question":"Compare Juniper Savings and Maple Savings"},
+  {"id":"g4-orchard-eligibility","question":"Am I eligible for blue orchard?"}
+]

@@ -1,6 +1,7 @@
 import json
 import re
 from collections import OrderedDict
+from contextlib import nullcontext
 from threading import Lock
 from time import monotonic
 from typing import Protocol
@@ -21,7 +22,7 @@ class Sessions:
         self.data: OrderedDict[UUID, tuple[float, str, Scope]] = OrderedDict()
         self.lock = Lock()
 
-    def get(self, key):
+    def get(self, key, connection=None):
         now = monotonic()
         with self.lock:
             while self.data and next(iter(self.data.values()))[0] <= now:
@@ -29,7 +30,7 @@ class Sessions:
             record = self.data.get(key)
             return (key, record[1], record[2]) if record else (uuid4(), "", Scope())
 
-    def remember(self, key, product, scope):
+    def remember(self, key, product, scope, connection=None):
         if not product:
             return
         with self.lock:
@@ -44,9 +45,9 @@ class SharedSessions:
         self.engine = engine
         self.corpus = corpus
 
-    def get(self, key):
+    def get(self, key, connection=None):
         if key:
-            with self.engine.connect() as conn:
+            with nullcontext(connection) if connection is not None else self.engine.connect() as conn:
                 row = conn.execute(
                     text("""
                     SELECT product,scope FROM customer_sessions WHERE id=:id AND corpus=:corpus AND expires_at>now()
@@ -57,10 +58,10 @@ class SharedSessions:
                     return key, row.product, Scope.model_validate(row.scope)
         return uuid4(), "", Scope()
 
-    def remember(self, key, product, scope):
+    def remember(self, key, product, scope, connection=None):
         if not product:
             return
-        with self.engine.begin() as conn:
+        with nullcontext(connection) if connection is not None else self.engine.begin() as conn:
             conn.execute(text("SELECT pg_advisory_xact_lock(7260334)"))
             conn.execute(text("DELETE FROM customer_sessions WHERE expires_at<=now()"))
             conn.execute(

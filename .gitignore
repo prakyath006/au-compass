@@ -110,6 +110,7 @@ temp/
 /data/generated/
 /data/snapshots/
 /evaluation/reports/generated/
+/evaluation/private/
 
 # OS files
 .DS_Store
