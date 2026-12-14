@@ -1,0 +1,26 @@
+services:
+  db:
+    ports: !reset []
+  backend:
+    ports: !reset []
+    env_file:
+      - path: ${COMPASS_RUNTIME_ENV_FILE:-./.env.runtime}
+        required: false
+    command: ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--limit-concurrency", "40", "--timeout-graceful-shutdown", "20", "--no-access-log"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.release
+    ports: !override ["127.0.0.1:5173:80"]
+    depends_on:
+      backend:
+        condition: service_healthy
+  worker:
+    env_file:
+      - path: ${COMPASS_RUNTIME_ENV_FILE:-./.env.runtime}
+        required: false

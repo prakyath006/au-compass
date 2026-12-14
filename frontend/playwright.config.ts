@@ -2,7 +2,8 @@ import { defineConfig } from '@playwright/test'
 
 export default defineConfig({
   testDir: './tests',
-  testMatch: process.env.COMPASS_BROWSER_PROFILE === 'g3' ? '**/g3.spec.ts'
+  testMatch: process.env.COMPASS_BROWSER_PROFILE === 'g4' ? '**/g4.spec.ts'
+    : process.env.COMPASS_BROWSER_PROFILE === 'g3' ? '**/g3.spec.ts'
     : process.env.COMPASS_BROWSER_PROFILE === 'g2' ? '**/g2.spec.ts'
     : process.env.COMPASS_BROWSER_PROFILE === 'g1' ? '**/g1.spec.ts' : '**/query.spec.ts',
   use: {

@@ -148,13 +148,17 @@ def parse_pdf(payload: bytes) -> ParsedDocument:
         sections = []
         effective = None
         for number, page in enumerate(pdf, 1):
-            if page.find_tables().tables:
-                raise IncompleteDocument("PDF table needs reviewed extraction")
-            blocks = [clean(block[4]) for block in page.get_text("blocks", sort=True) if block[6] == 0]
+            tables = page.find_tables().tables
+            regions = [pymupdf.Rect(table.bbox) for table in tables]
+            blocks = [
+                clean(block[4])
+                for block in page.get_text("blocks", sort=True)
+                if block[6] == 0 and not any(region.intersects(pymupdf.Rect(block[:4])) for region in regions)
+            ]
             blocks = [block for block in blocks if block]
-            if not blocks:
+            if not blocks and not tables:
                 raise IncompleteDocument("PDF page requires OCR")
-            title = title or blocks[0]
+            title = title or (blocks[0] if blocks else "PDF document")
             excerpt = "\n".join(blocks)
             if len(excerpt) > 7500:
                 raise IncompleteDocument("PDF page exceeds evidence size limit")
@@ -169,5 +173,39 @@ def parse_pdf(payload: bytes) -> ParsedDocument:
                 for link in page.get_links()
                 if urlsplit(link.get("uri", "")).scheme in {"http", "https"}
             )
-            sections.append(Section(f"PDF page {number}", (), excerpt, "pdf-page", hyperlinks))
+            if excerpt:
+                sections.append(Section(f"PDF page {number}", (), excerpt, "pdf-page", hyperlinks))
+            for serial, table in enumerate(tables, 1):
+                rows = table.extract()
+                if (
+                    len(rows) < 2
+                    or table.header.external
+                    or any(cell is None for cell in table.cells)
+                    or any(len(row) != len(rows[0]) or not all(row) for row in rows)
+                ):
+                    raise IncompleteDocument("PDF table requires reviewed header or merged-cell mapping")
+                headers = [clean(cell) for cell in rows[0]]
+                if (
+                    len(set(headers)) != len(headers)
+                    or not all(headers)
+                    or not any(re.search(r"[A-Za-z]", cell) for cell in headers)
+                ):
+                    raise IncompleteDocument("PDF table headers are ambiguous")
+                for index, row in enumerate(rows[1:], 1):
+                    cells = [clean(cell) for cell in row]
+                    rendered = " | ".join(
+                        f"{header}: {cell}" for header, cell in zip(headers, cells, strict=True)
+                    )
+                    if len(rendered) > 7500:
+                        raise IncompleteDocument("PDF table row exceeds evidence size limit")
+                    sections.append(
+                        Section(
+                            f"PDF page {number} / Table {serial} / Row {index}",
+                            (),
+                            rendered,
+                            "table-row",
+                            headers=tuple(headers),
+                            cells=tuple(cells),
+                        )
+                    )
         return ParsedDocument(title, sections, effective)

@@ -1,0 +1,14 @@
+[
+  {
+    "id": "g4-development-balance",
+    "question": "What is the monthly minimum balance for Maple Savings?",
+    "support": true,
+    "excerpt_contains": "Monthly minimum balance is INR 1200.",
+    "answer_contains": "INR 1200"
+  },
+  {
+    "id": "g4-development-unsupported",
+    "question": "What is the overdraft interest rate for Maple Savings?",
+    "support": false
+  }
+]

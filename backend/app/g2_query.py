@@ -8,6 +8,7 @@ from app.api import Citation, Claim, ProductMatch
 from app.banking import Assessment, Execution, Truth, execute
 from app.compiler import citation_for, evidence_row
 from app.knowledge import Graph, Item, MaterialClaim, expand, indexed_products, verify_claim, verify_excerpt
+from app.model_adapters import ModelAdapter
 from app.search import corpus_release, safe_evidence, search
 
 
@@ -114,15 +115,22 @@ def subject_words(value: str) -> set[str]:
     return {aliases.get(word, word) for word in re.findall(r"[a-z]+", value.lower()) if word not in filler}
 
 
-def textual_answer(connection, release, question, limit, constant) -> Answer:
+def textual_answer(connection, release, question, limit, constant, provider=None) -> Answer:
     permission = permission_subject(question)
     search_question = question
     if permission and permission[1]:
         search_question = permission[0] + " " + " ".join(sorted(permission[1]))
-    candidates = search(connection, release, search_question, limit=limit, constant=constant)
+    semantic = (provider, provider.embed([search_question])[0]) if provider else None
+    candidates = search(
+        connection, release, search_question, limit=limit, constant=constant, semantic=semantic
+    )
     available = frozenset(int(item.citation.id) for item in candidates)
     citations, claims = [], []
-    for citation in safe_evidence(candidates, search_question):
+    excerpts = safe_evidence(candidates, search_question)
+    if provider and excerpts:
+        chosen = provider.select_evidence(question, [{"id": c.id, "excerpt": c.excerpt} for c in excerpts])
+        excerpts = [c for c in excerpts if c.id in chosen]
+    for citation in excerpts:
         sentences = (
             [citation.excerpt]
             if not permission
@@ -326,8 +334,8 @@ def discovery(connection, release, products, intent, values, question):
     )
 
 
-def answer_g2(connection, question, language, settings, explicit=None, provided=None):
-    release = corpus_release(connection, "local")
+def answer_g2(connection, question, language, settings, explicit=None, provided=None, *, corpus="local"):
+    release = corpus_release(connection, corpus)
     if not release or language not in {"en", "auto"}:
         return release, abstain()
     pinned = connection.execute(
@@ -342,9 +350,16 @@ def answer_g2(connection, question, language, settings, explicit=None, provided=
         return release, abstain()
     intent = route(lowered, explicit)
     if intent == "information":
-        return release, textual_answer(
-            connection, release, lowered, settings.retrieval_k, settings.rrf_constant
+        provider = (
+            ModelAdapter(settings) if corpus == "approved" and settings.provider_mode == "live" else None
         )
+        try:
+            return release, textual_answer(
+                connection, release, lowered, settings.retrieval_k, settings.rrf_constant, provider
+            )
+        finally:
+            if provider:
+                provider.log_usage()
     if re.search(
         r"\b(?:overdraft|wire|international transfer|cash withdrawal|loan|credit card|opening (?:fee|charge|balance))\b",
         lowered,

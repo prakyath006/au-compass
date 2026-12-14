@@ -130,6 +130,16 @@ Serve `frontend/integration` on a separate allowlisted origin with `python -m ht
 
 The iframe calls `/api/v1` through its own origin by default. For local testing with a separate backend, add `data-api` with the API origin, allow that exact origin in `VITE_COMPASS_WIDGET_API_ORIGINS`, and allow the widget frontend origin in backend CORS. Backend CORS currently accepts explicit loopback origins. In deployed settings, apply `Content-Security-Policy: frame-ancestors` on the widget frontend for the same exact host origins as `COMPASS_WIDGET_HOSTS`. The host CSP should allow the frontend origin in `script-src` and `frame-src`. Delegate microphone access to the frontend origin only when voice is enabled and the browser requires delegation. The widget requires no provider keys or customer login. Admin operations use a separate bearer token. The interface shows network errors, abstentions, and the unavailable transcription state. The host page and iframe communicate through the embed configuration only. Review the [G3 execution report](evaluation/reports/g3/REPORT.md).
 
+## G4 release rehearsal
+
+Use an ignored environment file with `COMPASS_RETRIEVAL_PROFILE=g4-local`, `COMPASS_PROVIDER_MODE=fixture` and a disposable `POSTGRES_PASSWORD`. Add `COMPASS_ADMIN_ROLE_TOKENS` as a JSON mapping only if using the local operations console. Each enabled role needs a unique random value of at least 32 characters.
+
+```sh
+docker compose --env-file .env -f compose.yaml -f deployment/compose.release.yaml --profile app --profile evolve up --build -d --wait
+```
+
+The release frontend serves the production bundle at `http://127.0.0.1:5173`. Use `/readyz` to check service readiness. Use a new Compose project or alternate frontend port when the development stack is running. The [integration runbook](docs/g4-integration.md), [AWS deployment plan](deployment/aws/README.md), and [G4 report](evaluation/reports/g4/REPORT.md) cover approved scope, providers and evidence.
+
 ## Collaborating
 
 - Update your local `main` from `origin` before creating a short-lived `feature/...` branch.

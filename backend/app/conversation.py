@@ -1,3 +1,4 @@
+import json
 import re
 from collections import OrderedDict
 from threading import Lock
@@ -36,6 +37,52 @@ class Sessions:
             self.data[key] = (monotonic() + self.ttl, product, scope)
             while len(self.data) > self.capacity:
                 self.data.popitem(last=False)
+
+
+class SharedSessions:
+    def __init__(self, engine, corpus):
+        self.engine = engine
+        self.corpus = corpus
+
+    def get(self, key):
+        if key:
+            with self.engine.connect() as conn:
+                row = conn.execute(
+                    text("""
+                    SELECT product,scope FROM customer_sessions WHERE id=:id AND corpus=:corpus AND expires_at>now()
+                """),
+                    {"id": key, "corpus": self.corpus},
+                ).one_or_none()
+                if row:
+                    return key, row.product, Scope.model_validate(row.scope)
+        return uuid4(), "", Scope()
+
+    def remember(self, key, product, scope):
+        if not product:
+            return
+        with self.engine.begin() as conn:
+            conn.execute(text("SELECT pg_advisory_xact_lock(7260334)"))
+            conn.execute(text("DELETE FROM customer_sessions WHERE expires_at<=now()"))
+            conn.execute(
+                text("""
+                INSERT INTO customer_sessions(id,corpus,product,scope,expires_at)
+                VALUES(:id,:corpus,:product,CAST(:scope AS jsonb),now()+INTERVAL '15 minutes')
+                ON CONFLICT(id) DO UPDATE SET product=excluded.product,scope=excluded.scope,expires_at=excluded.expires_at
+            """),
+                {
+                    "id": key,
+                    "corpus": self.corpus,
+                    "product": product,
+                    "scope": json.dumps(scope.model_dump(exclude_none=True)),
+                },
+            )
+            conn.execute(
+                text("""
+                DELETE FROM customer_sessions WHERE id IN (
+                    SELECT id FROM customer_sessions ORDER BY expires_at DESC,id OFFSET 4096
+                )
+            """)
+            )
 
 
 def context_question(connection, release, query, prior, language):

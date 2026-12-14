@@ -1,8 +1,9 @@
 import json
 import logging
 import re
+from asyncio import Semaphore
 from contextlib import asynccontextmanager
-from time import perf_counter
+from time import monotonic, perf_counter
 from typing import Annotated
 from uuid import uuid4
 
@@ -21,15 +22,14 @@ from app.api import MAX_QUERY_LENGTH, Claim, QueryRequest, QueryResponse, Readin
 from app.banking import Assessment
 from app.banking import Scope as BankingScope
 from app.config import Settings
-from app.conversation import Sessions, context_question
+from app.conversation import Sessions, SharedSessions, context_question
 from app.db import database_engine
 from app.evolve import SAFETY_LOCK
 from app.g1_query import answer_g1, check_mode, ready_release
 from app.g2_query import answer_g2, values_from_text
-from app.model_adapters import ProviderUnavailable
+from app.model_adapters import ModelAdapter, ProviderUnavailable
 from app.operations import operations_router, voice_router
 from app.retrieval import active_release, retrieve
-from app.search import corpus_release
 from app.security import contains_sensitive_data, sanitize
 
 logger = logging.getLogger("uvicorn.error").getChild("compass")
@@ -42,8 +42,13 @@ def error_response(request_id: str, status: int, code: str, message: str) -> JSO
 
 
 class RequestBoundary:
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, rate: int | None = None) -> None:
         self.app = app
+        self.rate = rate
+        self.minute = -1
+        self.peers = {}
+        self.total = 0
+        self.slots = Semaphore(12)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -57,6 +62,7 @@ class RequestBoundary:
         status = 500
         response_started = False
         path = scope["path"]
+        occupied = False
 
         async def send_with_metadata(message):
             nonlocal status, response_started
@@ -70,7 +76,24 @@ class RequestBoundary:
             await send(message)
 
         try:
-            if path == QUERY_PATH and scope["method"] == "POST":
+            if self.rate and (path in {QUERY_PATH, "/api/v1/voice"} or path.startswith("/api/v1/admin/")):
+                minute = int(monotonic() // 60)
+                if minute != self.minute:
+                    self.minute, self.total = minute, 0
+                    self.peers.clear()
+                peer = (scope.get("client") or ("local", 0))[0]
+                if self.total >= self.rate * 8 or self.peers.get(peer, 0) >= self.rate or self.slots.locked():
+                    response = error_response(
+                        request_id, 429, "request_limit", "Too many requests. Try again shortly."
+                    )
+                    response.headers["Retry-After"] = "60"
+                    await response(scope, receive, send_with_metadata)
+                    return
+                self.total += 1
+                self.peers[peer] = self.peers.get(peer, 0) + 1
+                await self.slots.acquire()
+                occupied = True
+            if scope["method"] == "POST" and (path == QUERY_PATH or path.startswith("/api/v1/admin/")):
                 payload = bytearray()
                 while True:
                     event = await receive()
@@ -110,6 +133,8 @@ class RequestBoundary:
                 )
                 await response(scope, receive, send_with_metadata)
         finally:
+            if occupied:
+                self.slots.release()
             logger.info(
                 json.dumps(
                     {
@@ -126,7 +151,18 @@ class RequestBoundary:
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     engine = database_engine(settings)
-    sessions = Sessions()
+    g4 = settings.retrieval_profile.startswith("g4-")
+    scoped = g4 or settings.retrieval_profile == "g3-local"
+    corpus = "approved" if settings.retrieval_profile == "g4-approved" else "local"
+    sessions = SharedSessions(engine, corpus) if g4 else Sessions()
+
+    class Speech:
+        async def transcribe(self, audio: bytes, *, media_type: str) -> str:
+            model = ModelAdapter(settings)
+            try:
+                return await model.transcribe(audio, media_type=media_type)
+            finally:
+                model.log_usage()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -135,8 +171,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="AU Compass", version="0.1.0", lifespan=lifespan)
     app.include_router(operations_router(engine, settings))
-    app.include_router(voice_router())
-    app.add_middleware(RequestBoundary)
+    app.include_router(
+        voice_router(Speech() if corpus == "approved" and settings.allow_speech_calls else None)
+    )
+    app.add_middleware(RequestBoundary, rate=settings.query_requests_per_minute if g4 else None)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
@@ -208,8 +246,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status="ready", mode=settings.provider_mode, database="ready", knowledge_release=release
         )
 
+    @app.get("/api/v1/capabilities")
+    def capabilities():
+        return {"scope": "approved" if settings.retrieval_profile.endswith("-approved") else "fixture"}
+
     def serving_connection():
-        if settings.retrieval_profile != "g3-local":
+        if not scoped:
             yield None
             return
         try:
@@ -256,8 +298,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         try:
             check_mode(settings)
-            if settings.retrieval_profile == "g3-local":
-                active = corpus_release(serving, "local")
+            if scoped:
+                active = ready_release(serving, settings)
                 if not active:
                     return result("unavailable", "The knowledge release is unavailable.", http_status=503)
                 response_session, prior, scope = sessions.get(body.session_id)
@@ -266,8 +308,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
                 suspended = serving.execute(
                     text("""SELECT DISTINCT v.snapshot->>'product' FROM release_members rm
-                    JOIN source_quarantine q ON q.version_id=rm.source_version_id
-                    JOIN source_versions v ON v.id=q.version_id WHERE rm.release_id=:r"""),
+                    JOIN source_versions v ON v.id=rm.source_version_id WHERE rm.release_id=:r AND NOT EXISTS (
+                        SELECT 1 FROM serving_release_members safe WHERE safe.release_id=rm.release_id
+                        AND safe.source_version_id=rm.source_version_id)"""),
                     {"r": active},
                 ).scalars()
                 if any(
@@ -292,10 +335,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         language=language,
                         clarification="Name the product to continue.",
                     )
+                if (
+                    corpus == "approved"
+                    and settings.provider_mode == "live"
+                    and language != "en"
+                    and rewritten == cleaned
+                ):
+                    model = ModelAdapter(settings)
+                    try:
+                        interpreted = sanitize(model.interpret(cleaned, language))
+                    finally:
+                        model.log_usage()
+                    if (
+                        not interpreted
+                        or len(interpreted) > MAX_QUERY_LENGTH
+                        or contains_sensitive_data(interpreted)
+                        or re.findall(r"\d[\d,.]*", interpreted) != re.findall(r"\d[\d,.]*", cleaned)
+                        or not product
+                        or product not in interpreted.lower()
+                    ):
+                        return result(
+                            "abstained",
+                            "Could not safely interpret the question. Try stating the product and conditions explicitly.",
+                            active,
+                            language=language,
+                        )
+                    # Retain original excerpts. A translation may guide factual retrieval, never set rule inputs.
+                    release, solution = answer_g2(
+                        serving, interpreted, "en", settings, "information", corpus=corpus
+                    )
+                    return result(
+                        solution.status,
+                        solution.answer,
+                        release,
+                        solution.citations,
+                        claims=solution.claims,
+                        language=language,
+                    )
                 stated = values_from_text(cleaned.lower(), body.assessment).model_dump(exclude_none=True)
                 inherited = scope.model_dump(exclude_none=True) if product == prior else {}
                 values = Assessment.model_validate(inherited | stated)
-                release, solution = answer_g2(serving, rewritten, "en", settings, body.intent, values)
+                release, solution = answer_g2(
+                    serving, rewritten, "en", settings, body.intent, values, corpus=corpus
+                )
                 sessions.remember(
                     response_session, product, BankingScope(branch=values.branch, channel=values.channel)
                 )

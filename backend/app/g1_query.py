@@ -11,6 +11,8 @@ def check_mode(settings):
         "g1-approved": {"deterministic-only", "live"},
         "g2-local": {"fixture"},
         "g3-local": {"fixture"},
+        "g4-local": {"fixture"},
+        "g4-approved": {"deterministic-only", "live"},
     }
     if settings.provider_mode not in permitted[settings.retrieval_profile]:
         raise ProviderUnavailable("provider mode is incompatible with the selected corpus")
@@ -30,11 +32,20 @@ def ready_release(connection, settings):
         ).scalar_one()
     ):
         return None
+    if (
+        release
+        and settings.retrieval_profile.startswith("g4-")
+        and not connection.execute(
+            text("SELECT EXISTS (SELECT 1 FROM serving_release_members WHERE release_id=:release)"),
+            {"release": release},
+        ).scalar_one()
+    ):
+        return None
     if release and settings.provider_mode == "live":
         missing = connection.execute(
             text("""
             SELECT EXISTS (
-                SELECT 1 FROM release_members rm JOIN chunks c ON c.source_version_id = rm.source_version_id
+                SELECT 1 FROM serving_release_members rm JOIN chunks c ON c.source_version_id = rm.source_version_id
                 WHERE rm.release_id = :release AND NOT EXISTS (
                     SELECT 1 FROM chunk_embeddings ce WHERE ce.chunk_id = c.id AND ce.model = :model
                     AND ce.dimensions = :dimensions AND NOT ce.test_only

@@ -23,16 +23,19 @@ services:
       COMPASS_PROVIDER_MODE: ${COMPASS_PROVIDER_MODE:?Set the provider mode in .env}
       COMPASS_RETRIEVAL_PROFILE: ${COMPASS_RETRIEVAL_PROFILE:-g0}
       COMPASS_ADMIN_TOKEN: ${COMPASS_ADMIN_TOKEN:-}
+      COMPASS_ADMIN_ROLE_TOKENS: ${COMPASS_ADMIN_ROLE_TOKENS:-{}}
     command:
       - sh
       - -ec
       - |
         alembic upgrade head
-        python -m app.ingestion /fixtures/synthetic
+        if [ "$$COMPASS_RETRIEVAL_PROFILE" != "g4-approved" ]; then
+          python -m app.ingestion /fixtures/synthetic
+        fi
         if [ "$$COMPASS_RETRIEVAL_PROFILE" = "g2-local" ]; then
           python -m app.g2_seed /fixtures --review-file /fixtures/g2/reviews.json
         fi
-        if [ "$$COMPASS_RETRIEVAL_PROFILE" = "g3-local" ]; then
+        if [ "$$COMPASS_RETRIEVAL_PROFILE" = "g3-local" ] || [ "$$COMPASS_RETRIEVAL_PROFILE" = "g4-local" ]; then
           python -m app.g2_seed /fixtures --review-file /fixtures/g2/reviews.json --bootstrap-only
         fi
     volumes:

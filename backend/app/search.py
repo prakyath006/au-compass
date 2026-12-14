@@ -83,6 +83,7 @@ def search(
     limit: int = 8,
     constant: int = 60,
     semantic: tuple[EmbeddingProvider, list[float]] | None = None,
+    vector_only: bool = False,
 ) -> list[Candidate]:
     terms = terms_for(question)
     if not terms or len(terms) > 24 or not 1 <= limit <= 30:
@@ -97,20 +98,24 @@ def search(
         " AND (cardinality(CAST(:products AS text[])) = 0 OR c.product = ANY(CAST(:products AS text[])))"
     )
     values = {"release": release, "lexical": " OR ".join(groups), "products": products, "limit": limit}
-    keyword = list(
-        connection.execute(
-            text(
-                "SELECT e.id "
-                + _IN_SCOPE
-                + product_filter
-                + """
+    keyword = (
+        []
+        if vector_only
+        else list(
+            connection.execute(
+                text(
+                    "SELECT e.id "
+                    + _IN_SCOPE
+                    + product_filter
+                    + """
         AND c.search_vector @@ websearch_to_tsquery('pg_catalog.english', :lexical)
         ORDER BY ts_rank_cd(c.search_vector, websearch_to_tsquery('pg_catalog.english', :lexical)) DESC, e.id
         LIMIT :limit
     """
-            ),
-            values,
-        ).scalars()
+                ),
+                values,
+            ).scalars()
+        )
     )
     vector_ids = []
     if semantic is not None:
@@ -238,14 +243,28 @@ def store_embedding(
     )
 
 
-def index_embeddings(engine: Engine, provider: EmbeddingProvider, batch: int) -> int:
+def index_embeddings(
+    engine: Engine, provider: EmbeddingProvider, batch: int, *, release_id=None, max_batches=None
+) -> int:
     total = 0
     with engine.begin() as connection:
         connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:model))"), {"model": provider.model})
-        release = corpus_release(connection, "approved")
+        release = release_id or corpus_release(connection, "approved")
+        if (
+            release
+            and not connection.execute(
+                text("""
+            SELECT 1 FROM releases r LEFT JOIN release_lifecycle l ON l.release_id=r.id
+            WHERE r.id=:r AND r.corpus='approved' AND (r.active OR l.state='pending_approval')
+        """),
+                {"r": release},
+            ).scalar_one_or_none()
+        ):
+            raise ValueError("The selected release cannot receive embeddings")
         if not release:
-            raise ValueError("No active approved content release")
-        while True:
+            raise ValueError("No eligible approved content release")
+        batches = 0
+        while max_batches is None or batches < max_batches:
             pending = connection.execute(
                 text(
                     "SELECT c.id, c.body "
@@ -268,17 +287,24 @@ def index_embeddings(engine: Engine, provider: EmbeddingProvider, batch: int) ->
             for row, vector in zip(pending, provider.embed([row.body for row in pending]), strict=True):
                 store_embedding(connection, row.id, provider.model, provider.dimensions, vector)
                 total += 1
+            batches += 1
+        return total
 
 
 def main() -> None:
-    argparse.ArgumentParser(
+    parser = argparse.ArgumentParser(
         description="Index the approved release with its configured, authorised embedding provider."
-    ).parse_args()
+    )
+    parser.add_argument("--release")
+    parser.add_argument("--max-batches", type=int, default=1, choices=range(1, 101), metavar="1..100")
+    args = parser.parse_args()
     settings = Settings()
     provider = ModelAdapter(settings)
     engine = database_engine(settings)
     try:
-        print(f"Indexed {index_embeddings(engine, provider, settings.embedding_batch_size)} approved chunks")
+        print(
+            f"Indexed {index_embeddings(engine, provider, settings.embedding_batch_size, release_id=args.release, max_batches=args.max_batches)} approved chunks"
+        )
     finally:
         provider.log_usage()
         engine.dispose()

@@ -1,3 +1,4 @@
+from decimal import Decimal
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -14,14 +15,23 @@ class Settings(BaseSettings):
 
     database_url: SecretStr
     provider_mode: Literal["fixture", "live", "deterministic-only"]
-    retrieval_profile: Literal["g0", "g1-local", "g1-approved", "g2-local", "g3-local"] = "g0"
+    retrieval_profile: Literal[
+        "g0", "g1-local", "g1-approved", "g2-local", "g3-local", "g4-local", "g4-approved"
+    ] = "g0"
     admin_token: SecretStr | None = None
+    admin_role_tokens: dict[str, SecretStr] = Field(default_factory=dict)
+    allow_speech_calls: bool = False
+    speech_model: str = ""
+    query_requests_per_minute: int = Field(default=60, ge=1, le=300)
     retrieval_k: int = Field(default=8, ge=1, le=30)
     rrf_constant: int = Field(default=60, ge=1, le=1000)
     allow_provider_calls: bool = False
     provider: Literal["openai", "bedrock"] | None = None
     embedding_model: str = ""
     generation_model: str = ""
+    cost_input_per_million_usd: Decimal | None = Field(default=None, ge=0)
+    cost_output_per_million_usd: Decimal | None = Field(default=None, ge=0)
+    cost_embedding_per_million_usd: Decimal | None = Field(default=None, ge=0)
     embedding_dimensions: int = 0
     provider_timeout: float = 10
     provider_retries: int = 1

@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from time import sleep
@@ -9,18 +10,38 @@ from uuid import uuid4
 from sqlalchemy import text
 
 from app.banking import Assessment, Candidate, Truth, execute
-from app.compiler import compile_candidates, evidence_row, parse_definition, review, validate_candidate
+from app.compiler import (
+    _EVIDENCE,
+    compile_candidates,
+    evidence_row,
+    exact_provenance,
+    parse_definition,
+    review,
+    structured_coverage,
+    validate_candidate,
+)
 from app.config import Settings
 from app.content import activate_release_members, ingest_content
-from app.crawl import Crawler
+from app.crawl import Crawler, FixtureTransport, Manifest, NetworkTransport
 from app.db import database_engine
 from app.g2_seed import fixture_crawler
+from app.intake import proposes
 from app.search import corpus_release
 
 SAFETY_LOCK = 7260331
 WORKER_LOCK = 7260332
 SCENARIOS = frozenset(
-    {"original", "baseline", "updated", "formatting", "invalid", "temporary", "timeout", "removed"}
+    {
+        "original",
+        "baseline",
+        "updated",
+        "formatting",
+        "invalid",
+        "temporary",
+        "timeout",
+        "removed",
+        "inventory",
+    }
 )
 
 
@@ -28,33 +49,35 @@ class TransitionError(ValueError):
     pass
 
 
-def audit(conn, action, actor, target):
+def audit(conn, action, actor, target, corpus="local"):
     conn.execute(
-        text("INSERT INTO operations_audit(action,actor,target) VALUES (:a,:actor,:target)"),
-        {"a": action, "actor": actor, "target": str(target)},
+        text("INSERT INTO operations_audit(action,actor,target,corpus) VALUES (:a,:actor,:target,:corpus)"),
+        {"a": action, "actor": actor, "target": str(target), "corpus": corpus},
     )
 
 
-def enqueue(engine, scenario, trigger="manual") -> str:
+def enqueue(engine, scenario, trigger="manual", *, actor="local-admin", corpus="local") -> str:
     if scenario not in SCENARIOS:
         raise TransitionError("Unknown synthetic source scenario")
     with engine.begin() as conn:
         job = conn.execute(
             text("""
-            INSERT INTO refresh_jobs(id,scenario,trigger,state) VALUES (:id,:s,:t,'queued')
+            INSERT INTO refresh_jobs(id,scenario,trigger,state,corpus) VALUES (:id,:s,:t,'queued',:corpus)
             ON CONFLICT DO NOTHING RETURNING id
         """),
-            {"id": uuid4(), "s": scenario, "t": trigger},
+            {"id": uuid4(), "s": scenario, "t": trigger, "corpus": corpus},
         ).scalar_one_or_none()
         if not job:
             raise TransitionError("A refresh is already queued or running")
-        audit(conn, "refresh_queued", "scheduler" if trigger == "scheduled" else "local-admin", job)
+        audit(conn, "refresh_queued", "scheduler" if trigger == "scheduled" else actor, job, corpus)
     return str(job)
 
 
 def normalized(row):
     snapshot = row["snapshot"]
-    value = {key: snapshot.get(key) for key in ("title", "product", "context", "sections")}
+    value = {
+        key: snapshot.get(key) for key in ("title", "product", "context", "category", "authority", "sections")
+    }
     value["effective_date"] = row["effective_date"]
     return hashlib.sha256(json.dumps(value, default=str, sort_keys=True).encode()).hexdigest()
 
@@ -117,7 +140,7 @@ def change_impact(conn, active, ingestion):
         if old and new:
             fields = [
                 key
-                for key in ("title", "product", "context", "sections")
+                for key in ("title", "product", "context", "category", "authority", "sections")
                 if old["snapshot"].get(key) != new["snapshot"].get(key)
             ]
             if old["effective_date"] != new["effective_date"]:
@@ -135,25 +158,36 @@ def change_impact(conn, active, ingestion):
         )
         if old and classification in {"material", "removed"}:
             blocked.append(old["id"])
-    # Join every impacted evidence, plus graph owners of directly dependent fact nodes. Product-wide
-    # comparisons are recomputed on request; dependent rules are withheld via their own evidence or graph guard.
+    # UNION deduplicates visited item IDs, so cycles terminate. If the bounded result overflows,
+    # suspend every structured item in this release rather than treating a partial walk as complete.
     affected = (
         conn.execute(
             text("""
-        WITH direct AS (
+        WITH RECURSIVE direct AS (
             SELECT DISTINCT i.id,i.product,i.kind FROM knowledge_items i JOIN evidence e ON e.id=i.evidence_id
             JOIN chunks c ON c.id=e.chunk_id WHERE i.release_id=:r AND c.source_version_id=ANY(CAST(:ids AS bigint[]))
-        ) SELECT * FROM direct
-        UNION SELECT i.id,i.product,i.kind FROM direct d JOIN knowledge_edges g ON g.release_id=:r
-          AND g.target_node='item:'||d.id AND g.relation='DEPENDS_ON_FACT'
-        JOIN knowledge_items i ON i.release_id=:r AND g.source_node='item:'||i.id
-        ORDER BY id
+        ), reached(id) AS (
+            SELECT id FROM direct
+            UNION SELECT substring(g.source_node FROM 6) FROM reached d JOIN knowledge_edges g ON g.release_id=:r
+                AND g.target_node='item:'||d.id AND g.relation='DEPENDS_ON_FACT'
+        ), bounded AS (SELECT id FROM reached LIMIT 2001)
+        SELECT i.id,i.product,i.kind FROM bounded b JOIN knowledge_items i ON i.release_id=:r AND i.id=b.id
     """),
             {"r": active, "ids": blocked},
         )
         .mappings()
         .all()
     )
+    overflow = len(affected) > 2000
+    if overflow:
+        affected = (
+            conn.execute(
+                text("SELECT id,product,kind FROM knowledge_items WHERE release_id=:r ORDER BY id"),
+                {"r": active},
+            )
+            .mappings()
+            .all()
+        )
     if blocked:
         # Conservatively invalidate evidence versions for dependants as well, preserving unrelated products.
         related = conn.execute(
@@ -171,7 +205,12 @@ def change_impact(conn, active, ingestion):
         """),
             {"ids": blocked},
         )
-    return {"changes": changes, "affected": [dict(row) for row in affected], "quarantined_versions": blocked}
+    return {
+        "changes": changes,
+        "affected": [dict(row) for row in affected],
+        "quarantined_versions": blocked,
+        "impact_fallback": overflow,
+    }
 
 
 def copy_unchanged(conn, base, candidate):
@@ -352,6 +391,15 @@ def check_regressions(conn, candidate, scenario, compiled, missing):
 
 
 def quarantine_overlap(conn, release):
+    if conn.execute(
+        text("""
+        SELECT EXISTS (SELECT 1 FROM release_members m WHERE m.release_id=:r AND NOT EXISTS (
+            SELECT 1 FROM serving_release_members s WHERE s.release_id=m.release_id
+            AND s.source_version_id=m.source_version_id))
+    """),
+        {"r": release},
+    ).scalar_one():
+        return True
     rows = conn.execute(
         text("""
         SELECT qv.snapshot AS old_snapshot,qv.effective_date AS old_date,v.snapshot,v.effective_date
@@ -382,15 +430,40 @@ def stage(conn, base, candidate, scenario):
         text("UPDATE release_lifecycle SET state='validating' WHERE release_id=:r"), {"r": candidate}
     )
     copy_unchanged(conn, base, candidate)
-    candidates, missing = derive_candidates(conn, base, candidate)
+    if scenario == "inventory":
+        rows = conn.execute(text(_EVIDENCE), {"release": candidate, "staged": True}).mappings()
+        candidates, missing = [], []
+        for row in rows:
+            if not exact_provenance(row):
+                missing.append(row["locator"])
+                continue
+            try:
+                candidates.extend(proposes(row))
+            except ValueError:
+                missing.append(row["locator"])
+    else:
+        candidates, missing = derive_candidates(conn, base, candidate)
     compiled = compile_candidates(conn, candidate, candidates, staged=True)
-    checks = check_regressions(conn, candidate, scenario, compiled, missing)
+    checks = (
+        check_regressions(conn, candidate, scenario, compiled, missing)
+        if scenario != "inventory"
+        else [
+            {
+                "name": "evidence and typed proposals are valid",
+                "passed": not missing and all(item["status"] == "valid" for item in compiled),
+                "details": missing,
+            }
+        ]
+    )
     checks.append(
         {
             "name": "candidate cannot revive quarantined knowledge",
             "passed": not quarantine_overlap(conn, candidate),
         }
     )
+    eligible_to_review = all(check["passed"] for check in checks)
+    if scenario == "inventory":
+        checks.append(structured_coverage(conn, candidate, base))
     ids = [row["id"] for row in compiled if row["status"] == "valid" and row["approval"] == "pending"]
     conn.execute(
         text("""
@@ -401,7 +474,7 @@ def stage(conn, base, candidate, scenario):
             "r": candidate,
             "ids": ids,
             "checks": json.dumps(checks),
-            "state": "pending_approval" if all(c["passed"] for c in checks) else "quarantined",
+            "state": "pending_approval" if eligible_to_review else "quarantined",
         },
     )
     return structured_changes(conn, base, candidate)
@@ -434,20 +507,32 @@ def structured_changes(conn, base, candidate):
     ]
 
 
-def work_once(engine, supply: Callable[[str], Crawler]):
+def work_once(engine, supply: Callable[[str], Crawler], corpus="local"):
+    lock = WORKER_LOCK if corpus == "local" else 7260335
     with engine.connect() as worker:
-        if not worker.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": WORKER_LOCK}).scalar_one():
+        if not worker.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": lock}).scalar_one():
             return None
         worker.commit()
         identifier = None
         try:
             with worker.begin():
                 worker.execute(
-                    text("UPDATE refresh_jobs SET state='queued',started_at=NULL WHERE state='running'")
+                    text("""
+                    INSERT INTO worker_heartbeat(corpus,checked_at) VALUES(:corpus,now()) ON CONFLICT(corpus)
+                    DO UPDATE SET checked_at=excluded.checked_at WHERE worker_heartbeat.checked_at<now()-INTERVAL '15 seconds'
+                """),
+                    {"corpus": corpus},
+                )
+                worker.execute(
+                    text(
+                        "UPDATE refresh_jobs SET state='queued',started_at=NULL WHERE state='running' AND corpus=:corpus"
+                    ),
+                    {"corpus": corpus},
                 )
                 job = worker.execute(
-                    text("""SELECT id,scenario FROM refresh_jobs WHERE state='queued'
-                    ORDER BY created_at LIMIT 1 FOR UPDATE""")
+                    text("""SELECT id,scenario FROM refresh_jobs WHERE state='queued' AND corpus=:corpus
+                    ORDER BY created_at LIMIT 1 FOR UPDATE"""),
+                    {"corpus": corpus},
                 ).one_or_none()
                 if not job:
                     return None
@@ -457,21 +542,23 @@ def work_once(engine, supply: Callable[[str], Crawler]):
                     {"id": identifier},
                 )
             crawler = supply(job.scenario)
-            if crawler.manifest.corpus != "local":
-                raise TransitionError("Only the local fixture adapter is enabled")
+            if crawler.manifest.corpus != corpus or (corpus == "approved" and job.scenario != "inventory"):
+                raise TransitionError("Refresh job does not match the configured corpus")
             ingestion = ingest_content(engine, crawler.manifest, crawler, stage_only=True)
             candidate = ingestion["release"]
             with worker.begin():
                 worker.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SAFETY_LOCK})
-                active = corpus_release(worker, "local")
-                if not active:
+                active = corpus_release(worker, corpus)
+                if not active and job.scenario != "inventory":
                     raise TransitionError("An initial local release must be seeded")
-                worker.execute(
-                    text("""INSERT INTO release_lifecycle(release_id,state,scenario)
-                    VALUES (:r,'active','original') ON CONFLICT DO NOTHING"""),
-                    {"r": active},
-                )
+                if active:
+                    worker.execute(
+                        text("""INSERT INTO release_lifecycle(release_id,state,scenario)
+                        VALUES (:r,'active','original') ON CONFLICT DO NOTHING"""),
+                        {"r": active},
+                    )
                 impact = change_impact(worker, active, ingestion)
+                impact["coverage"] = ingestion["document_coverage"]
                 if candidate == active or not any(c["kind"] != "formatting" for c in impact["changes"]):
                     candidate = None
                 worker.execute(
@@ -504,7 +591,7 @@ def work_once(engine, supply: Callable[[str], Crawler]):
                     text("UPDATE refresh_jobs SET state=:state,finished_at=now() WHERE id=:id"),
                     {"id": identifier, "state": "complete" if ingestion["release"] else "failed"},
                 )
-                audit(worker, "refresh_finished", "worker", identifier)
+                audit(worker, "refresh_finished", "worker", identifier, corpus)
             return str(identifier)
         except Exception as error:
             if identifier:
@@ -517,37 +604,40 @@ def work_once(engine, supply: Callable[[str], Crawler]):
                 return str(identifier)
             raise
         finally:
-            worker.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": WORKER_LOCK})
+            worker.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock})
             worker.commit()
 
 
-def review_item(engine, release, item, decision, rationale):
+def review_item(engine, release, item, decision, rationale, *, corpus="local", actor="local-admin"):
     with engine.begin() as conn:
         conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SAFETY_LOCK})
         state = conn.execute(
-            text("SELECT state,required_reviews FROM release_lifecycle WHERE release_id=:r FOR UPDATE"),
-            {"r": release},
+            text("""SELECT l.state,l.required_reviews FROM release_lifecycle l JOIN releases r ON r.id=l.release_id
+                    WHERE l.release_id=:r AND r.corpus=:corpus FOR UPDATE OF l"""),
+            {"r": release, "corpus": corpus},
         ).one_or_none()
         if not state or state.state != "pending_approval" or item not in state.required_reviews:
             raise TransitionError("Review is not available for the exact candidate item")
         try:
-            review(conn, release, item, decision, "local-admin", rationale, staged=True)
+            review(conn, release, item, decision, actor, rationale, staged=True)
         except ValueError as error:
             raise TransitionError(str(error)) from None
-        audit(conn, "item_" + decision, "local-admin", item)
+        audit(conn, "item_" + decision, actor, item, corpus)
         if decision == "rejected":
             conn.execute(
                 text("UPDATE release_lifecycle SET state='quarantined' WHERE release_id=:r"), {"r": release}
             )
 
 
-def activate(engine, release, *, rollback=False):
+def activate(engine, release, *, rollback=False, corpus="local", actor="local-admin"):
     with engine.begin() as conn:
         conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SAFETY_LOCK})
-        current = corpus_release(conn, "local")
+        current = corpus_release(conn, corpus)
         target = (
             conn.execute(
-                text("SELECT * FROM release_lifecycle WHERE release_id=:r FOR UPDATE"), {"r": release}
+                text("""SELECT l.* FROM release_lifecycle l JOIN releases r ON r.id=l.release_id
+                       WHERE l.release_id=:r AND r.corpus=:corpus FOR UPDATE OF l"""),
+                {"r": release, "corpus": corpus},
             )
             .mappings()
             .one_or_none()
@@ -567,42 +657,71 @@ def activate(engine, release, *, rollback=False):
         ).scalar_one_or_none()
         if unapproved:
             raise TransitionError("Required approvals are missing")
-        activate_release_members(conn, "local", release)
+        activate_release_members(conn, corpus, release)
         conn.execute(
             text("UPDATE release_lifecycle SET state='superseded' WHERE release_id=:id"), {"id": current}
         )
         conn.execute(
             text("UPDATE release_lifecycle SET state='active' WHERE release_id=:id"), {"id": release}
         )
-        audit(conn, "rolled_back" if rollback else "activated", "local-admin", release)
+        audit(conn, "rolled_back" if rollback else "activated", actor, release, corpus)
 
 
-def schedule(engine, interval=86400):
+def schedule(engine, interval=86400, scenario=None, corpus="local"):
     with engine.connect() as conn:
         last = conn.execute(
             text("""SELECT scenario, created_at > now()-:seconds * INTERVAL '1 second' AS fresh
-            FROM refresh_jobs ORDER BY created_at DESC LIMIT 1"""),
-            {"seconds": interval},
+            FROM refresh_jobs WHERE corpus=:corpus ORDER BY created_at DESC LIMIT 1"""),
+            {"seconds": interval, "corpus": corpus},
         ).one_or_none()
     if last is None or not last.fresh:
         try:
-            return enqueue(engine, last.scenario if last else "original", "scheduled")
+            return enqueue(
+                engine, scenario or (last.scenario if last else "original"), "scheduled", corpus=corpus
+            )
         except TransitionError:
             return None
     return None
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run the local synthetic refresh worker")
-    parser.add_argument("fixtures", type=Path)
+    parser = argparse.ArgumentParser(
+        description="Run refresh for a configured inventory or the G3 fixture catalog"
+    )
+    parser.add_argument("fixtures", type=Path, nargs="?")
+    parser.add_argument("--manifest", type=Path)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--interval", type=int, default=86400, choices=range(1, 86401), metavar="1..86400")
     args = parser.parse_args()
-    engine = database_engine(Settings())
+    settings = Settings()
+    if args.manifest:
+        manifest = Manifest.model_validate_json(args.manifest.read_text(encoding="utf-8"))
+        if manifest.corpus == "approved":
+            if settings.retrieval_profile != "g4-approved" or args.fixtures:
+                parser.error("Approved refresh requires g4-approved and no fixture directory")
+            transport = NetworkTransport(manifest, enabled=os.getenv("COMPASS_ALLOW_LIVE_CRAWL") == "1")
+        elif args.fixtures:
+            transport = FixtureTransport(args.fixtures, manifest.max_bytes)
+        else:
+            parser.error("Local inventory requires a fixture directory")
+
+        def supply(_):
+            return Crawler(manifest, transport)
+
+        corpus, scenario = manifest.corpus, "inventory"
+    else:
+        if not args.fixtures:
+            parser.error("Supply a fixture directory or approved manifest")
+
+        def supply(scenario):
+            return fixture_crawler(args.fixtures, scenario)
+
+        corpus, scenario = "local", None
+    engine = database_engine(settings)
     try:
         while True:
-            schedule(engine, args.interval)
-            work_once(engine, lambda scenario: fixture_crawler(args.fixtures, scenario))
+            schedule(engine, args.interval, scenario, corpus)
+            work_once(engine, supply, corpus)
             if args.once:
                 break
             sleep(min(2, args.interval))

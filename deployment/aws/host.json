@@ -1,0 +1,34 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Private AU Compass rehearsal host accessed through Systems Manager. Deploy only to an approved Mumbai sandbox.",
+  "Parameters": {
+    "VpcId": {"Type": "AWS::EC2::VPC::Id"},
+    "SubnetId": {"Type": "AWS::EC2::Subnet::Id", "Description": "Approved egress-enabled subnet in the selected VPC"},
+    "InstanceProfileName": {"Type": "String", "MinLength": 1},
+    "MachineImage": {"Type": "AWS::EC2::Image::Id", "Description": "Approved x86_64 Linux image with SSM Agent"}
+  },
+  "Resources": {
+    "ApplicationSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "AU Compass outbound HTTPS only",
+        "VpcId": {"Ref": "VpcId"},
+        "SecurityGroupEgress": [{"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "CidrIp": "0.0.0.0/0"}]
+      }
+    },
+    "ApplicationHost": {
+      "Type": "AWS::EC2::Instance",
+      "Properties": {
+        "ImageId": {"Ref": "MachineImage"},
+        "InstanceType": "t3.medium",
+        "CreditSpecification": {"CPUCredits": "standard"},
+        "IamInstanceProfile": {"Ref": "InstanceProfileName"},
+        "MetadataOptions": {"HttpEndpoint": "enabled", "HttpTokens": "required", "HttpPutResponseHopLimit": 1},
+        "NetworkInterfaces": [{"AssociatePublicIpAddress": true, "DeviceIndex": "0", "GroupSet": [{"Ref": "ApplicationSecurityGroup"}], "SubnetId": {"Ref": "SubnetId"}}],
+        "BlockDeviceMappings": [{"DeviceName": "/dev/xvda", "Ebs": {"VolumeSize": 24, "VolumeType": "gp3", "Encrypted": true, "DeleteOnTermination": true}}],
+        "Tags": [{"Key": "Project", "Value": "AU Compass"}]
+      }
+    }
+  },
+  "Outputs": {"InstanceId": {"Value": {"Ref": "ApplicationHost"}}}
+}

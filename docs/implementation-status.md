@@ -29,3 +29,9 @@ The synthetic Compose profile compiles candidates, applies explicit fixture revi
 The G3 Compose profile runs a PostgreSQL-backed refresh worker and an authenticated operations dashboard. Confirmed changes suspend obsolete source versions across retrieval and structured execution until an evidence-specific candidate passes deterministic checks, review and atomic activation. The customer interface adds bounded product context, localized controls, explicit voice capture and a versioned embeddable widget.
 
 The approved full-corpus inventory, production refresh service, approved interpretation and transcription providers, bank escalation destinations, financial sign-off and live evaluation remain dependencies. See the [G3 report](../evaluation/reports/g3/REPORT.md) for execution evidence, scope limits and the readiness decision.
+
+## G4 deployment rehearsal and live integration blockers
+
+The G4 approved-inventory path reuses the scoped crawler and separates raw indexing from typed proposals. Simple HTML and PDF tables preserve exact locators. New categories within the typed schema come from the manifest, and review gates apply to proposals from both deterministic extraction and configured models. Transitive invalidation and a 24-hour freshness limit protect stale evidence across retrieval and execution. PostgreSQL shares bounded session context, and the operations API enforces separate monitoring, refresh, review and publication roles.
+
+The hardened release Compose configuration was exercised on loopback with PostgreSQL and pgvector. The Mumbai deployment plan and infrastructure template are prepared. No AWS deployment, authorised AU Bank source ingestion, paid canary, signed-off bank policy or final held-out evaluation has run. See the [G4 report](../evaluation/reports/g4/REPORT.md) and [integration dependencies](g4-integration.md).

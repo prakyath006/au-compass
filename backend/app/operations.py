@@ -6,8 +6,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
 from app.evolve import TransitionError, activate, enqueue, review_item
+from app.model_adapters import ProviderUnavailable
 from app.providers import Transcriber
 from app.search import corpus_release
+from app.security import contains_sensitive_data, sanitize
 
 
 class Input(BaseModel):
@@ -16,7 +18,15 @@ class Input(BaseModel):
 
 class Refresh(Input):
     scenario: Literal[
-        "original", "baseline", "updated", "invalid", "formatting", "temporary", "timeout", "removed"
+        "original",
+        "baseline",
+        "updated",
+        "invalid",
+        "formatting",
+        "temporary",
+        "timeout",
+        "removed",
+        "inventory",
     ]
 
 
@@ -27,30 +37,56 @@ class Review(Input):
 
 
 def operations_router(engine, settings):
-    def authorize(authorization: str | None = Header(default=None)):
-        secret = settings.admin_token.get_secret_value() if settings.admin_token else ""
-        if settings.retrieval_profile != "g3-local" or len(secret) < 32:
-            raise HTTPException(503, "Operations are disabled")
-        prefix, _, provided = (authorization or "").partition(" ")
-        if prefix.lower() != "bearer" or not compare_digest(provided.encode(), secret.encode()):
-            raise HTTPException(
-                401, "Administrator authentication required", headers={"WWW-Authenticate": "Bearer"}
-            )
+    g4 = settings.retrieval_profile.startswith("g4-")
+    corpus = "approved" if settings.retrieval_profile == "g4-approved" else "local"
+    roles = {name: token.get_secret_value() for name, token in settings.admin_role_tokens.items()}
+    if not g4:
+        roles = {"local-admin": settings.admin_token.get_secret_value() if settings.admin_token else ""}
+    role_names = {"monitor", "refresh", "review", "publish"} if g4 else {"local-admin"}
+    enabled = (
+        settings.retrieval_profile in {"g3-local", "g4-local", "g4-approved"}
+        and roles
+        and roles.keys() <= role_names
+        and min(map(len, roles.values())) >= 32
+        and len(set(roles.values())) == len(roles)
+    )
 
-    admin = APIRouter(prefix="/api/v1/admin", dependencies=[Depends(authorize)])
+    def authorize(required):
+        def check(authorization: str | None = Header(default=None)):
+            if not enabled:
+                raise HTTPException(503, "Operations are disabled")
+            prefix, _, provided = (authorization or "").partition(" ")
+            role = next(
+                (name for name, key in roles.items() if compare_digest(provided.encode(), key.encode())), None
+            )
+            if prefix.lower() != "bearer" or not role:
+                raise HTTPException(
+                    401, "Administrator authentication required", headers={"WWW-Authenticate": "Bearer"}
+                )
+            if required and role not in {required, "local-admin"}:
+                raise HTTPException(403, "This operation requires a different role")
+            return role
+
+        return check
+
+    admin = APIRouter(prefix="/api/v1/admin")
 
     @admin.get("/status")
-    def status():
+    def status(_role: str = Depends(authorize(None))):
         with engine.connect() as conn:
-            active = corpus_release(conn, "local")
+            active = corpus_release(conn, corpus)
 
             def rows(sql, **params):
                 return [dict(row) for row in conn.execute(text(sql), params).mappings()]
 
-            jobs = rows("SELECT * FROM refresh_jobs ORDER BY created_at DESC LIMIT 30")
+            jobs = rows(
+                "SELECT * FROM refresh_jobs WHERE corpus=:corpus ORDER BY created_at DESC LIMIT 30",
+                corpus=corpus,
+            )
             inventory = rows(
                 """
-                SELECT s.canonical_url,v.fetched_at,v.effective_date,
+                SELECT s.canonical_url,v.fetched_at,v.effective_date,v.snapshot->>'authority' AS authority,
+                       NOT EXISTS (SELECT 1 FROM fresh_source_versions f WHERE f.id=v.id) AS stale,
                        EXISTS (SELECT 1 FROM source_quarantine q WHERE q.version_id=v.id) AS quarantined
                 FROM release_members rm JOIN source_versions v ON v.id=rm.source_version_id
                 JOIN sources s ON s.id=v.source_id WHERE rm.release_id=:active ORDER BY s.canonical_url LIMIT 200
@@ -58,7 +94,7 @@ def operations_router(engine, settings):
                 active=active,
             )
             runs = rows(
-                """SELECT a.canonical_url,a.kind,a.status,a.reason,a.request_count,a.checked_at
+                """SELECT a.canonical_url,a.kind,a.status,a.reason,a.request_count,a.checked_at,a.fetched_at,a.extracted
                 FROM crawl_attempts a WHERE a.run_id=:run ORDER BY a.kind,a.original_url LIMIT 200""",
                 run=next((job["crawl_run"] for job in jobs if job["crawl_run"]), None),
             )
@@ -70,43 +106,82 @@ def operations_router(engine, settings):
             return {
                 "active": active,
                 "database": "ready",
-                "provider": "fixture",
+                "provider": settings.provider_mode,
+                "corpus": corpus,
+                "role": _role,
+                "worker_last_poll": conn.execute(
+                    text("SELECT checked_at FROM worker_heartbeat WHERE corpus=:corpus"), {"corpus": corpus}
+                ).scalar(),
                 "jobs": jobs,
                 "inventory": inventory,
                 "attempts": runs,
                 "coverage": coverage,
                 "last_success": conn.execute(
-                    text("SELECT max(finished_at) FROM refresh_jobs WHERE state='complete'")
+                    text(
+                        "SELECT max(finished_at) FROM refresh_jobs WHERE state='complete' AND corpus=:corpus"
+                    ),
+                    {"corpus": corpus},
                 ).scalar(),
-                "quarantine": rows("SELECT * FROM source_quarantine ORDER BY recorded_at DESC LIMIT 100"),
-                "releases": rows("SELECT * FROM release_lifecycle ORDER BY created_at DESC LIMIT 30"),
-                "audit": rows("SELECT * FROM operations_audit ORDER BY id DESC LIMIT 50"),
-                "review_items": rows("""SELECT i.release_id,i.id,i.product,i.kind,i.approval,i.validation,
-                        i.payload->>'locator' AS locator,i.payload->>'source_url' AS source_url,i.payload->'definition' AS definition
+                "quarantine": rows(
+                    """SELECT q.* FROM source_quarantine q JOIN source_versions v ON v.id=q.version_id
+                                 JOIN sources s ON s.id=v.source_id WHERE s.approved_scope=:corpus ORDER BY recorded_at DESC LIMIT 100""",
+                    corpus=corpus,
+                ),
+                "releases": rows(
+                    """SELECT l.* FROM release_lifecycle l JOIN releases r ON r.id=l.release_id
+                                WHERE r.corpus=:corpus ORDER BY l.created_at DESC LIMIT 30""",
+                    corpus=corpus,
+                ),
+                "audit": rows(
+                    "SELECT * FROM operations_audit WHERE corpus=:corpus ORDER BY id DESC LIMIT 50",
+                    corpus=corpus,
+                ),
+                "review_items": rows(
+                    """SELECT i.release_id,i.id,i.product,i.kind,i.approval,i.validation,
+                        i.payload->>'locator' AS locator,i.payload->>'source_url' AS source_url,i.payload->'definition' AS definition,
+                        c.body AS excerpt,v.content_hash AS source_version
                         FROM knowledge_items i JOIN release_lifecycle l ON l.release_id=i.release_id
-                        WHERE l.state IN ('pending_approval','quarantined') AND i.id=ANY(l.required_reviews)
-                        ORDER BY l.created_at DESC,i.product,i.kind LIMIT 100"""),
+                        JOIN releases r ON r.id=i.release_id JOIN evidence e ON e.id=i.evidence_id
+                        JOIN chunks c ON c.id=e.chunk_id JOIN source_versions v ON v.id=c.source_version_id
+                        WHERE r.corpus=:corpus AND l.state IN ('pending_approval','quarantined') AND i.id=ANY(l.required_reviews)
+                        ORDER BY l.created_at DESC,i.product,i.kind LIMIT 100""",
+                    corpus=corpus,
+                ),
             }
 
     @admin.post("/refresh", status_code=202)
-    def trigger(body: Refresh):
+    def trigger(body: Refresh, role: str = Depends(authorize("refresh"))):
+        if (corpus == "approved") != (body.scenario == "inventory"):
+            raise HTTPException(422, "Refresh scenario does not match the configured inventory")
         try:
-            return {"job_id": enqueue(engine, body.scenario)}
+            return {"job_id": enqueue(engine, body.scenario, actor=role, corpus=corpus)}
         except TransitionError as error:
             raise HTTPException(409, str(error)) from None
 
     @admin.post("/releases/{release}/review")
-    def candidate_review(release: str, body: Review):
+    def candidate_review(release: str, body: Review, role: str = Depends(authorize("review"))):
+        if contains_sensitive_data(body.rationale):
+            raise HTTPException(422, "Remove sensitive information from the rationale")
         try:
-            review_item(engine, release, body.item_id, body.decision, body.rationale)
+            review_item(
+                engine,
+                release,
+                body.item_id,
+                body.decision,
+                sanitize(body.rationale),
+                corpus=corpus,
+                actor=role,
+            )
         except TransitionError as error:
             raise HTTPException(409, str(error)) from None
         return {"status": body.decision}
 
     @admin.post("/releases/{release}/{action}")
-    def switch(release: str, action: Literal["activate", "rollback"]):
+    def switch(
+        release: str, action: Literal["activate", "rollback"], role: str = Depends(authorize("publish"))
+    ):
         try:
-            activate(engine, release, rollback=action == "rollback")
+            activate(engine, release, rollback=action == "rollback", corpus=corpus, actor=role)
         except TransitionError as error:
             raise HTTPException(409, str(error)) from None
         return {"status": "active", "release": release}
@@ -132,7 +207,13 @@ def voice_router(transcriber: Transcriber | None = None):
             return voice_status(422, "invalid_audio")
         if transcriber is None:
             return voice_status(503, "transcription_unavailable")
-        return {"status": "transcribed", "text": await transcriber.transcribe(bytes(data), media_type=media)}
+        try:
+            transcript = sanitize(await transcriber.transcribe(bytes(data), media_type=media))
+        except ProviderUnavailable:
+            return voice_status(503, "transcription_unavailable")
+        if not transcript or len(transcript) > 500 or contains_sensitive_data(transcript):
+            return voice_status(422, "transcript_requires_manual_input")
+        return {"status": "transcribed", "text": transcript}
 
     return voice
 

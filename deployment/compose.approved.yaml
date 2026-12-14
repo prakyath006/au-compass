@@ -1,0 +1,10 @@
+services:
+  worker:
+    command: ["python", "-m", "app.evolve", "--manifest", "/runtime/manifest.json", "--interval", "72000"]
+    volumes:
+      - type: bind
+        source: ${COMPASS_APPROVED_MANIFEST:?Set the path to the private approved manifest}
+        target: /runtime/manifest.json
+        read_only: true
+        bind:
+          create_host_path: false

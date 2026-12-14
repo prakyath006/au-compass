@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Protocol
 
@@ -14,6 +15,7 @@ from app.banking import Candidate, Definition, Expr, Fee, Scope, Value
 from app.config import Settings
 from app.db import database_engine
 from app.search import corpus_release
+from app.structured import source_section, table_definitions
 
 # This finite document grammar validates the complete proposition, including qualifiers.
 _AMOUNT = r"(\d{1,8}(?:\.\d{1,2})?)"
@@ -150,13 +152,43 @@ def validate_candidate(candidate: Candidate, row) -> str | None:
         return "effective date differs from the explicit source date"
     if candidate.extraction == "synthetic-candidate" and row["corpus"] != "local":
         return "synthetic candidate outside local corpus"
+    if candidate.extraction == "structured-model":
+        # A human must check full meaning, exceptions, units and scope before this can execute.
+        if candidate.quote != row["body"]:
+            return "model proposal lacks the exact persisted excerpt"
+        source_numbers = {
+            Decimal(value.replace(",", "")) for value in re.findall(r"\d[\d,]*(?:\.\d+)?", row["body"])
+        }
+        definition = candidate.definition
+        numbers = []
+        if definition.value and definition.value.amount is not None:
+            numbers.append(definition.value.amount)
+        if definition.fee:
+            numbers.extend([definition.fee.threshold, definition.fee.percent, definition.fee.cap])
+        pending = [
+            node for node in (definition.rule, definition.fee.exception if definition.fee else None) if node
+        ]
+        while pending:
+            node = pending.pop()
+            if isinstance(node.value, Decimal):
+                numbers.append(node.value)
+            pending.extend(node.args)
+        return (
+            None
+            if source_numbers.issuperset(numbers)
+            else "proposed numeric operand is absent from the evidence"
+        )
     try:
         expected = parse_definition(row["body"], candidate.definition.kind, row["effective_date"])
+        if expected == candidate.definition:
+            return None
+        if candidate.extraction == "deterministic" and candidate.definition in table_definitions(
+            source_section(row), row["effective_date"]
+        ):
+            return None
     except ValueError:
         return "evidence yields an invalid typed definition"
-    if expected != candidate.definition:
-        return "amount, unit, applicability, negation or full rule differs from supported evidence"
-    return None
+    return "amount, unit, applicability, negation or full rule differs from supported evidence"
 
 
 def in_effect(effective_date: date | None) -> bool:
@@ -166,10 +198,12 @@ def in_effect(effective_date: date | None) -> bool:
 def compile_candidates(connection, release: str, candidates: list[Candidate], *, staged=False) -> list[dict]:
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": "g2:" + release})
     if not connection.execute(
-        text("SELECT 1 FROM releases WHERE id=:r AND (active OR :staged) AND corpus='local' FOR SHARE"),
+        text(
+            "SELECT 1 FROM releases WHERE id=:r AND (active OR :staged) AND corpus IN ('local','approved') FOR SHARE"
+        ),
         {"r": release, "staged": staged},
     ).scalar_one_or_none():
-        raise ValueError("G2 compilation requires an active local source release")
+        raise ValueError("Compilation requires a scoped release")
     results = []
     for candidate in candidates:
         evidence = evidence_row(
@@ -179,7 +213,12 @@ def compile_candidates(connection, release: str, candidates: list[Candidate], *,
         if not evidence or candidate.product != evidence["product"]:
             results.append({"id": None, "status": "invalid", "reason": reason})
             continue
-        if not candidate.product.endswith(" " + candidate.category):
+        category = evidence["snapshot"].get("category")
+        if category != candidate.category and (
+            category
+            or evidence["corpus"] != "local"
+            or not candidate.product.endswith(" " + candidate.category)
+        ):
             results.append({"id": None, "status": "invalid", "reason": "unsupported local product category"})
             continue
         payload = candidate.model_dump_json()
@@ -207,7 +246,7 @@ def compile_candidates(connection, release: str, candidates: list[Candidate], *,
             {"r": release, "p": candidate.product},
         ).scalar_one()
         if category != candidate.category:
-            reason = "product category is inconsistent with the supported local naming convention"
+            reason = "product category is inconsistent across the scoped evidence"
         status = "invalid" if reason else "valid"
         inserted = connection.execute(
             text("""
@@ -294,6 +333,30 @@ def refresh_conflicts(connection, release, identifier, candidate):
         )
 
 
+def structured_coverage(connection, release, parent):
+    missing = (
+        connection.execute(
+            text("""
+        SELECT DISTINCT i.product || ' / ' || i.kind AS item
+        FROM knowledge_items i
+        WHERE i.release_id=:parent AND i.validation='valid' AND i.approval='approved'
+        AND EXISTS (
+            SELECT 1 FROM release_members m JOIN chunks c ON c.source_version_id=m.source_version_id
+            WHERE m.release_id=:r AND c.product=i.product
+        ) AND NOT EXISTS (
+            SELECT 1 FROM knowledge_items n WHERE n.release_id=:r AND n.product=i.product
+            AND n.kind=i.kind AND n.validation='valid'
+            AND (n.payload #> '{definition,scope}')=(i.payload #> '{definition,scope}')
+        ) ORDER BY item
+    """),
+            {"r": release, "parent": parent},
+        )
+        .scalars()
+        .all()
+    )
+    return {"name": "previous reviewed structured coverage", "passed": not missing, "details": list(missing)}
+
+
 def write_edges(connection, release, identifier, candidate, evidence):
     node = "item:" + identifier
     edges = [
@@ -341,7 +404,7 @@ def review(connection, release, identifier, decision, reviewer, rationale, *, st
         connection.execute(
             text("""
         SELECT i.* FROM knowledge_items i JOIN releases r ON r.id=i.release_id
-        WHERE r.id=:r AND (r.active OR :staged) AND r.corpus='local' AND i.id=:id FOR UPDATE OF i
+        WHERE r.id=:r AND (r.active OR :staged) AND r.corpus IN ('local','approved') AND i.id=:id FOR UPDATE OF i
     """),
             {"r": release, "id": identifier, "staged": staged},
         )

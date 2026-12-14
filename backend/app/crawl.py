@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
+from typing import Literal
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -66,6 +67,10 @@ class Rule(BaseModel):
     prefix: bool = False
     product: str = ""
     context: str = ""
+    category: Literal["savings", "current", "deposit"] | None = None
+    authority: Literal["product-page", "published-terms", "fee-schedule", "policy", "unspecified"] = (
+        "unspecified"
+    )
 
     @field_validator("url")
     @classmethod
@@ -231,6 +236,7 @@ class Attempt:
     body: bytes = b""
     media: str = ""
     retrieved_at: datetime | None = None
+    extracted: bool = False
 
 
 class Crawler:
@@ -326,6 +332,7 @@ class Crawler:
                     return attempt
                 if reply.status != 200:
                     raise CrawlError(f"HTTP {reply.status}")
+                attempt.retrieved_at = datetime.now(UTC)
                 media = reply.headers.get("content-type", "").split(";")[0].strip().lower()
                 expected = (
                     {"text/xml", "application/xml"} if kind == "sitemap" else {"text/html", "application/pdf"}
@@ -335,7 +342,6 @@ class Crawler:
                     return attempt
                 attempt.status, attempt.canonical = "discovered", current
                 attempt.body, attempt.media = reply.body, media
-                attempt.retrieved_at = datetime.now(UTC)
                 return attempt
             except CrawlError as error:
                 attempt.reason = str(error)

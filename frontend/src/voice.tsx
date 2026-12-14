@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-export function VoiceInput({ api, language }: { api: string; language: 'en' | 'hi' | 'hinglish' }) {
+export function VoiceInput({ api, language, onTranscript }: { api: string; language: 'en' | 'hi' | 'hinglish'; onTranscript: (text: string) => void }) {
   const [message, setMessage] = useState('')
   const [recording, setRecording] = useState(false)
   const [audio, setAudio] = useState<Blob | null>(null)
@@ -68,7 +68,10 @@ export function VoiceInput({ api, language }: { api: string; language: 'en' | 'h
     try {
       const response = await fetch(`${api}/api/v1/voice`, { method: 'POST', body: audio, signal: AbortSignal.timeout(8000) })
       const result = await response.json()
-      setMessage(result.status === 'transcription_unavailable'
+      if (response.ok && result.status === 'transcribed' && typeof result.text === 'string') {
+        onTranscript(result.text)
+        setMessage('Review the transcribed question before sending.')
+      } else setMessage(result.status === 'transcription_unavailable'
         ? 'Transcription is unavailable. Use manual input.' : 'The recording could not be processed. Use manual input.')
     } catch {
       setMessage('Voice service unavailable. Use manual input.')

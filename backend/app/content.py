@@ -6,15 +6,23 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from app.config import Settings
-from app.crawl import Crawler, CrawlError, FixtureTransport, Manifest, NetworkTransport, canonical_url
+from app.crawl import (
+    Attempt,
+    Crawler,
+    CrawlError,
+    FixtureTransport,
+    Manifest,
+    NetworkTransport,
+    canonical_url,
+)
 from app.db import database_engine
-from app.extraction import IncompleteDocument, ParsedDocument, parse_html, parse_pdf
+from app.extraction import IncompleteDocument, ParsedDocument, Section, parse_html, parse_pdf
 
 PARSER_VERSION = "g1-1"
 
@@ -29,13 +37,64 @@ def audit_url(url: str) -> str:
     return "url-sha256:" + hashlib.sha256(url.encode()).hexdigest()
 
 
-def ingest_content(engine: Engine, manifest: Manifest, crawler: Crawler, *, stage_only: bool = False) -> dict:
+def resume_documents(engine, manifest, run):
+    with engine.connect() as connection:
+        eligible = connection.execute(
+            text("""
+            SELECT 1 FROM crawl_runs WHERE id=:run AND manifest_hash=:manifest AND corpus=:corpus
+                AND release_id IS NULL AND completed_at>=now()-INTERVAL '1 hour'
+        """),
+            {"run": run, "manifest": manifest.fingerprint(), "corpus": manifest.corpus},
+        ).scalar_one_or_none()
+        if not eligible:
+            raise ValueError("Resume requires a failed run for this exact manifest less than one hour old")
+        return {
+            row.original_url: row
+            for row in connection.execute(
+                text("""
+            SELECT a.original_url,a.canonical_url,a.fetched_at,v.snapshot,v.content_hash,v.effective_date
+            FROM crawl_attempts a JOIN source_versions v ON v.id=a.source_version_id
+            WHERE a.run_id=:run AND a.kind='document' AND a.status='indexed'
+                  AND a.fetched_at>=now()-INTERVAL '1 hour' AND v.parser_version=:parser
+                  AND NOT EXISTS(SELECT 1 FROM source_quarantine q WHERE q.version_id=v.id)
+        """),
+                {"run": run, "parser": PARSER_VERSION},
+            )
+        }
+
+
+def ingest_content(
+    engine: Engine,
+    manifest: Manifest,
+    crawler: Crawler,
+    *,
+    stage_only: bool = False,
+    resume: UUID | None = None,
+) -> dict:
+    reusable = resume_documents(engine, manifest, resume) if resume else {}
     attempts, urls = crawler.discover()
     run_id = uuid4()
     parsed: dict[str, tuple[ParsedDocument, str, int]] = {}
     content_seen: set[tuple[str, str, str]] = set()
 
     def process(url):
+        cached = reusable.get(url)
+        if cached:
+            document = ParsedDocument(
+                cached.snapshot["title"],
+                [Section(**s) for s in cached.snapshot["sections"]],
+                cached.effective_date,
+            )
+            attempt = Attempt(
+                url,
+                "document",
+                "discovered",
+                canonical=cached.canonical_url,
+                reason="resumed recent indexed version",
+                retrieved_at=cached.fetched_at,
+                extracted=True,
+            )
+            return attempt, document, cached.content_hash
         attempt = crawler.fetch(url, "document")
         try:
             if attempt.status != "discovered":
@@ -46,6 +105,7 @@ def ingest_content(engine: Engine, manifest: Manifest, crawler: Crawler, *, stag
                 if attempt.media == "application/pdf"
                 else parse_html(attempt.body, attempt.canonical)
             )
+            attempt.extracted = True
             return attempt, parsed_document, digest
         except IncompleteDocument as error:
             attempt.status, attempt.reason = "incomplete", str(error)
@@ -102,6 +162,10 @@ def ingest_content(engine: Engine, manifest: Manifest, crawler: Crawler, *, stag
                 "context": rule.context,
                 "sections": [asdict(section) for section in document.sections],
             }
+            if rule.category:
+                snapshot["category"] = rule.category
+            if rule.authority != "unspecified":
+                snapshot["authority"] = rule.authority
             version = connection.execute(
                 text("""
                 INSERT INTO source_versions (source_id, content_hash, parser_version, snapshot, effective_date, fetched_at)
@@ -127,8 +191,10 @@ def ingest_content(engine: Engine, manifest: Manifest, crawler: Crawler, *, stag
                 if (
                     existing.snapshot.get("product"),
                     existing.snapshot.get("context"),
+                    existing.snapshot.get("category"),
+                    existing.snapshot.get("authority", "unspecified"),
                     existing.parser_version,
-                ) != (rule.product, rule.context, PARSER_VERSION):
+                ) != (rule.product, rule.context, rule.category, rule.authority, PARSER_VERSION):
                     attempt.status, attempt.reason = (
                         "incomplete",
                         "unchanged bytes have a different extraction scope",
@@ -185,8 +251,8 @@ def ingest_content(engine: Engine, manifest: Manifest, crawler: Crawler, *, stag
         )
         connection.execute(
             text("""
-            INSERT INTO crawl_attempts (run_id, original_url, canonical_url, kind, status, reason, source_version_id, request_count)
-            VALUES (:run, :original, :canonical, :kind, :status, :reason, :version, :requests)
+            INSERT INTO crawl_attempts (run_id, original_url, canonical_url, kind, status, reason, source_version_id, request_count, fetched_at, extracted)
+            VALUES (:run, :original, :canonical, :kind, :status, :reason, :version, :requests, :fetched, :extracted)
             ON CONFLICT (run_id, kind, original_url) DO NOTHING
         """),
             [
@@ -199,10 +265,13 @@ def ingest_content(engine: Engine, manifest: Manifest, crawler: Crawler, *, stag
                     "reason": a.reason,
                     "version": versions.get(a.canonical),
                     "requests": a.requests,
+                    "fetched": a.retrieved_at,
+                    "extracted": a.extracted,
                 }
                 for a in attempts
             ],
         )
+    documents = [a for a in attempts if a.kind == "document"]
     return {
         "run_id": str(run_id),
         "corpus": manifest.corpus,
@@ -211,6 +280,16 @@ def ingest_content(engine: Engine, manifest: Manifest, crawler: Crawler, *, stag
         "request_count": sum(a.requests for a in attempts),
         "sources": len(versions),
         "chunks": sum(len(parsed[url][0].sections) for url in versions),
+        "document_coverage": {
+            "discovered": len(urls),
+            "fetched": sum(a.retrieved_at is not None and a.requests > 0 for a in documents),
+            "reused": sum(a.reason == "resumed recent indexed version" for a in documents),
+            "extracted": sum(a.extracted for a in documents),
+            "indexed": len(versions),
+            "pending_review": sum(a.status == "incomplete" for a in documents),
+            "failed": sum(a.status == "failed" for a in documents),
+            "excluded": sum(a.status == "excluded" for a in documents),
+        },
     }
 
 
@@ -229,6 +308,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Discover and ingest an explicitly scoped corpus.")
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--fixtures", type=Path)
+    parser.add_argument(
+        "--resume", type=UUID, help="Reuse indexed documents from a recent failed run of the same manifest"
+    )
     args = parser.parse_args()
     manifest = Manifest.model_validate_json(args.manifest.read_text(encoding="utf-8"))
     if manifest.corpus == "local":
@@ -241,7 +323,13 @@ def main() -> None:
         transport = NetworkTransport(manifest, enabled=os.getenv("COMPASS_ALLOW_LIVE_CRAWL") == "1")
     engine = database_engine(Settings())
     try:
-        result = ingest_content(engine, manifest, Crawler(manifest, transport))
+        result = ingest_content(
+            engine,
+            manifest,
+            Crawler(manifest, transport),
+            stage_only=manifest.corpus == "approved",
+            resume=args.resume,
+        )
     finally:
         engine.dispose()
     print(json.dumps(result))

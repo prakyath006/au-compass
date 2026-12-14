@@ -180,13 +180,14 @@ class Definition(Model):
 
 
 class Candidate(Model):
-    product: str = Field(pattern=r"^[a-z][a-z ]{2,55}$")
+    product: str = Field(pattern=r"^[a-z][a-z0-9 &'-]{2,79}$")
     category: Literal["savings", "current", "deposit"]
     source_url: str = Field(max_length=2048)
     locator: str = Field(min_length=1, max_length=350)
     definition: Definition
     extraction: Literal["synthetic-candidate", "deterministic", "structured-model"]
     confidence: Decimal | None = Field(default=None, ge=0, le=1)
+    quote: str | None = Field(default=None, max_length=7500)
 
 
 class Truth(StrEnum):

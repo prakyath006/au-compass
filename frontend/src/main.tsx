@@ -18,7 +18,7 @@ interface Citation {
 
 interface QueryResponse {
   status: 'answered' | 'clarification' | 'abstained'
-  mode: 'fixture'
+  mode: 'fixture' | 'live' | 'deterministic-only'
   answer: string
   citations: Citation[]
   session_id: string
@@ -55,6 +55,7 @@ type Result = { kind: 'idle' | 'loading' } | { kind: 'error'; message: string } 
 
 function App() {
   const [question, setQuestion] = useState('')
+  const [sourceScope, setSourceScope] = useState<'fixture' | 'approved' | null>(null)
   const [result, setResult] = useState<Result>({ kind: 'idle' })
   const [language, setLanguage] = useState<Language | 'auto'>('auto')
   const [session, setSession] = useState<string | undefined>()
@@ -62,6 +63,19 @@ function App() {
   const resultPanel = useRef<HTMLDivElement>(null)
   const display = language === 'auto' ? (result.kind === 'response' ? result.data.language ?? 'en' : 'en') : language
   const copy = strings[display]
+  const prompt = sourceScope === 'approved' ? {
+    en: 'Ask about a banking product', hi: 'किसी बैंकिंग उत्पाद के बारे में पूछें', hinglish: 'Banking product ke baare mein poochhein',
+  }[display] : copy.title
+
+  useEffect(() => {
+    if (api === null) return
+    const controller = new AbortController()
+    void fetch(`${api}/api/v1/capabilities`, { signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(data => { if (data?.scope === 'fixture' || data?.scope === 'approved') setSourceScope(data.scope) })
+      .catch(() => {})
+    return () => controller.abort()
+  }, [])
 
   useEffect(() => {
     if (embedded && (result.kind === 'response' || result.kind === 'error')) {
@@ -89,12 +103,13 @@ function App() {
           ? 'Remove sensitive information and try again.'
           : 'AU Compass could not answer right now. Try again.'
         setResult({ kind: 'error', message })
-      } else if (data.mode === 'fixture' && ['answered', 'clarification', 'abstained'].includes(data.status)) {
+      } else if (['fixture', 'live', 'deterministic-only'].includes(data.mode) && ['answered', 'clarification', 'abstained'].includes(data.status)) {
+        setSourceScope(data.mode === 'fixture' ? 'fixture' : 'approved')
         setResult({ kind: 'response', data })
         setSession(data.session_id)
         setHistory(previous => [...previous.slice(-5), { question: query, answer: data.answer }])
       } else {
-        setResult({ kind: 'error', message: 'The synthetic knowledge service is unavailable.' })
+        setResult({ kind: 'error', message: 'The knowledge service is unavailable.' })
       }
     } catch {
       setResult({ kind: 'error', message: 'AU Compass could not reach the knowledge service. Try again.' })
@@ -110,16 +125,18 @@ function App() {
           </select></label>
         </div>
         <p className="mt-3 rounded-md bg-amber-50 px-4 py-3 text-sm text-amber-950">
-          Synthetic fixture mode. All products and evidence are fictional.
+          {sourceScope === 'fixture' ? 'Synthetic fixture mode. All products and evidence are fictional.'
+            : sourceScope === 'approved' ? 'Use published information for guidance. Confirm eligibility and terms with the bank.'
+              : 'Checking available knowledge sources.'}
         </p>
       </header>
       {api === null && <p role="alert" className="rounded border bg-red-50 p-4">This widget API origin is unavailable.</p>}
       <form className="rounded-xl border border-slate-200 bg-white p-5" onSubmit={submit} aria-busy={result.kind === 'loading'}>
-        <label htmlFor="question" className="block font-medium">{copy.title}</label>
+        <label htmlFor="question" className="block font-medium">{prompt}</label>
         <p id="question-hint" className="mt-1 text-sm text-slate-600">
           Remove personal or financial identifiers before submitting.
         </p>
-        {!history.length && <div className="mt-3 flex flex-wrap gap-2">
+        {sourceScope === 'fixture' && !history.length && <div className="mt-3 flex flex-wrap gap-2">
           {['What is a bank statement?', 'Compare Juniper Savings and Maple Savings'].map(starter => <button key={starter} type="button" onClick={() => setQuestion(starter)} className="rounded border border-slate-200 px-2 py-1 text-sm">{starter}</button>)}
         </div>}
         <textarea id="question" aria-describedby="question-hint" value={question} maxLength={500} required
@@ -129,7 +146,7 @@ function App() {
           className="mt-3 rounded-md bg-indigo-800 px-5 py-2 font-medium text-white hover:bg-indigo-900 disabled:opacity-50">
           {copy.ask}
         </button>
-        {api !== null && <VoiceInput api={api} language={display} />}
+        {api !== null && <VoiceInput api={api} language={display} onTranscript={setQuestion} />}
       </form>
       <div ref={resultPanel} className="mt-5" aria-live="polite">
         {result.kind === 'loading' && <p role="status">{copy.loading}</p>}
