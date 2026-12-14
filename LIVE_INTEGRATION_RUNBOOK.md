@@ -1,6 +1,6 @@
 # G4B live integration runbook
 
-OpenAI is the organiser’s intended provider. Bedrock access will not be supplied. Execute this runbook only after receiving the exact authorised sitemap, hosts, document scope, crawl rate and handling terms, plus the OpenAI project credential, permitted model IDs, embedding dimensions and call budget. The commands use PowerShell 7 from the repository root and a separate Compose project. Keep manifests, real evidence and evaluation outputs in the ignored `evaluation/private/` directory. Keep credentials in ignored environment files or the approved secret store.
+OpenAI is the organiser’s intended provider. Begin the source-only steps after written confirmation of the exact sitemap, hosts, linked documents, crawl limits and data-handling rights. Obtain the OpenAI project credential, model IDs, dimensions and approval for paid calls before enabling provider traffic. AWS access is a separate dependency for cloud rehearsal. The commands use PowerShell 7 from the G4B checkout and a separate Compose project. Keep source manifests, evidence, and evaluation outputs in the ignored `evaluation/private/` directory. Use ignored environment files or the approved secret store for credentials.
 
 ## 1. Configure and discover the approved sitemap
 
@@ -17,15 +17,15 @@ COMPASS_ADMIN_ROLE_TOKENS='{"monitor":"<monitor-token>","refresh":"<refresh-toke
 Create `.env.g4b.runtime`. Enable the crawl only once the organiser has confirmed the scope. The application uses OpenAI’s embedding and Responses APIs. Confirm model support for the configured embedding `dimensions` and structured Responses output in the canary. [Embeddings API](https://developers.openai.com/api/reference/resources/embeddings/methods/create) · [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)
 
 ```dotenv
-COMPASS_ALLOW_LIVE_CRAWL=1
+COMPASS_ALLOW_LIVE_CRAWL=0
 COMPASS_PROVIDER=openai
 COMPASS_ALLOW_PROVIDER_CALLS=false
-COMPASS_OPENAI_API_KEY=<organiser-project-key>
-COMPASS_EMBEDDING_MODEL=<approved-embedding-model-id>
-COMPASS_EMBEDDING_DIMENSIONS=<approved-integer-dimensions>
-COMPASS_GENERATION_MODEL=<approved-responses-model-id>
+COMPASS_ALLOW_SPEECH_CALLS=false
 COMPASS_PROVIDER_RETRIES=0
+COMPASS_PROVIDER_TIMEOUT=10
 ```
+
+Add the OpenAI key, exact `COMPASS_EMBEDDING_MODEL`, `COMPASS_EMBEDDING_DIMENSIONS`, and `COMPASS_GENERATION_MODEL` when the organiser supplies them. Set `COMPASS_ALLOW_LIVE_CRAWL=1` only for the approved crawl and stop the scheduled worker if permission is withdrawn or access is persistently denied. Start with one worker, `retries: 0`, and the lower of the approved rate and the sample rate. A different authorised crawl window or a new manifest needs explicit confirmation.
 
 Create `evaluation/private/sample-manifest.json` using this shape. Replace the reserved example host and paths with the confirmed values. Use exact `document_rules` for the initial sample, covering an authorised HTML product page, a financial table and a PDF where available. Use confirmed sitemap rules for nested sitemaps and explicit exclusions as needed. Set `max_urls` and `max_sitemaps` for sitemap entries examined before document filtering. Set `requests_per_second` and `workers` to the approved bounds. Set product, category and authority from verified metadata on documents intended for compilation.
 
@@ -39,17 +39,29 @@ Create `evaluation/private/sample-manifest.json` using this shape. Replace the r
   "document_rules": [{"url": "https://authorised.example.invalid/confirmed-product-page", "product": "confirmed product", "category": "savings", "authority": "product-page"}],
   "exclusions": [],
   "workers": 1,
-  "requests_per_second": 0.5
+  "requests_per_second": 0.5,
+  "retries": 0
 }
 ```
 
 ```powershell
+New-Item -ItemType Directory -Force evaluation/private | Out-Null
+@'
+services:
+  frontend:
+    ports: !override ["127.0.0.1:55210:80"]
+'@ | Set-Content -Encoding utf8 evaluation/private/loopback.yaml
 $env:COMPASS_APPROVED_MANIFEST = (Resolve-Path evaluation/private/sample-manifest.json).Path
 $dc = @('--env-file','.env.g4b','-p','au-compass-g4b','-f','compose.yaml',
         '-f','deployment/compose.release.yaml','-f','deployment/compose.approved.yaml',
+        '-f','evaluation/private/loopback.yaml',
         '--profile','app','--profile','evolve')
 docker compose @dc config --quiet
+if ($LASTEXITCODE -ne 0) { throw 'Compose configuration failed.' }
 docker compose @dc up -d --build --wait db backend frontend
+if ($LASTEXITCODE -ne 0) { throw 'Local stack or migration failed.' }
+docker compose @dc build worker
+if ($LASTEXITCODE -ne 0) { throw 'Worker build failed.' }
 @'
 import json, os
 from collections import Counter
@@ -69,16 +81,19 @@ for raw in found:
         continue
     allowed.append(url)
 print(json.dumps({'sitemap_status': dict(Counter(a.status for a in attempts if a.kind == 'sitemap')),
+                  'sitemap_issues': [{'url': a.canonical, 'status': a.status, 'reason': a.reason}
+                                     for a in attempts if a.kind == 'sitemap' and a.status != 'discovered'],
                   'discovered': len(found), 'in_scope': allowed}, indent=2))
 '@ | docker compose @dc run --rm --no-deps -T worker python - > evaluation/private/discovery.json
+if ($LASTEXITCODE -ne 0) { throw 'Discovery failed. Check the approved configuration and private output.' }
 ```
 
-Discovery fetches robots policies and authorised sitemap XML. Inspect sitemap failures and the in-scope list before fetching documents. Compose applies database migrations during `initialise`. Use a free loopback port for the frontend, or an existing approved private access route if deployed.
+Discovery fetches robots policies and authorised sitemap XML. Proceed when the authorised sample URLs are reconciled, all expected sitemaps succeeded, and observed exclusions match the written scope. On HTTP 403, preserve the private failure details and ask the organiser for an approved feed, snapshot or supported access method. Keep robots restrictions in force. On 429 or transient 5xx, pause and agree when to resume. The optional bounded retry policy honours short numeric `Retry-After` delays and returns longer or date-form directives to the operator as failures. The worker applies migrations through the `initialise` dependency. If `55210` is occupied, choose another free loopback port and update `$base` below.
 
 ## 2. Ingest the sample and inspect the candidate
 
 ```powershell
-$base = 'http://127.0.0.1:5173'
+$base = 'http://127.0.0.1:55210'
 $monitor = @{Authorization = "Bearer $env:COMPASS_MONITOR_TOKEN"}
 $refresh = @{Authorization = "Bearer $env:COMPASS_REFRESH_TOKEN"}
 $job = Invoke-RestMethod "$base/api/v1/admin/refresh" -Method Post -Headers $refresh `
@@ -90,7 +105,14 @@ if ($run.state -ne 'complete' -or -not $run.candidate) { throw 'Review the priva
 $candidate = $run.candidate
 ```
 
-In `/?admin=1`, inspect fetched and indexed counts, exclusions, failed or pending sources, the candidate’s regression checks, and exact HTML/PDF locators. Compare the extracted tables and policy wording with the originals. Resolve ambiguous extraction and scope before widening ingestion. An approved pending candidate is separate from the active release.
+In `/?admin=1`, reconcile the authorised URL inventory with discovered, fetched, extracted, indexed, excluded, failed, pending-review and duplicate records. Compare financial values, units, row headers, footnotes, conditions, and exact page/section/table locators with the authorised originals. A failed or incomplete required source blocks the canary; its response does not supply evidence. Stop on a blocked source, ambiguous table or unsupported PDF and seek an authorised, reviewable source. No OCR is built in. The read-only monitor can inspect the bounded view. A pending candidate remains separate from the active release.
+
+For synthetic-free recovery, the raw intake CLI can reuse eligible documents from a recorded failed crawl with the same manifest hash, parser version, and a successful fetch less than an hour old. Run it from the stopped-worker maintenance window using the same authorised manifest and populate `$failedRun` from `crawl_run` on the failed job. The raw CLI stages source evidence and does not create the lifecycle candidate needed for review/activation. Use the normal queued worker for that workflow, which currently re-crawls. A hard interruption before a crawl checkpoint also requires a restart.
+
+```powershell
+docker compose @dc stop worker
+docker compose @dc run --rm --no-deps -T worker python -m app.content /runtime/manifest.json --resume $failedRun
+```
 
 ## 3. Verify OpenAI access, run the canary and compile
 
@@ -105,7 +127,7 @@ s = Settings()
 if s.provider != 'openai' or not s.openai_api_key or not s.embedding_model or not s.generation_model:
     raise SystemExit('Configure OpenAI and the two approved model IDs.')
 with OpenAI(api_key=s.openai_api_key.get_secret_value(), base_url='https://api.openai.com/v1', max_retries=0) as client:
-    for model_id in (s.embedding_model, s.generation_model):
+    for model_id in filter(None, (s.embedding_model, s.generation_model, s.speech_model)):
         try:
             print(client.models.retrieve(model_id).id)
         except APIStatusError as error:
@@ -115,13 +137,72 @@ with OpenAI(api_key=s.openai_api_key.get_secret_value(), base_url='https://api.o
 '@ | docker compose @dc exec -T backend python -
 ```
 
-After approval for billable inference and approved-source processing, change `.env.g4b` to `COMPASS_PROVIDER_MODE=live` and `.env.g4b.runtime` to `COMPASS_ALLOW_PROVIDER_CALLS=true`. Remove any unintended `OPENAI_BASE_URL` override. Recreate `backend` to pick up env file settings. Allow one inert embedding and one evidence-selection request for the canary. Then compile a small evidence page and index a single approved embedding batch. Continue intake with `--after <next_after>` and repeat indexing only within the budget. Indexing skips already stored vectors at the same model and dimensions. Inspect the candidate again before publication.
+Model metadata confirms visibility, while endpoint canaries confirm capabilities. After approval for billable inference and approved-source processing, set `COMPASS_PROVIDER_MODE=live` in `.env.g4b` and `COMPASS_ALLOW_PROVIDER_CALLS=true` in `.env.g4b.runtime`. Remove any unintended `OPENAI_BASE_URL` override from runtime configuration. Keep retries at zero for canaries. Recreate the backend. The existing `--canary` runs one inert embedding and one structured evidence-selection call. Use the capability-specific commands below if the organiser authorises individual requests or optional endpoints separately.
 
 ```powershell
 docker compose @dc up -d --wait backend frontend
 docker compose @dc exec -T backend python -m app.model_adapters --canary
-docker compose @dc exec -T backend python -m app.intake $candidate --limit 5 --model
+```
+
+Select exactly one approved text capability per execution using `$capability`. This calls the existing adapter on inert input and reports only usage and outcome. The proposal canary validates type and amount through the same parser used by the real intake. The interpretation canary checks preservation of the product and numeric operand. Check the actual path end to end on separately reviewed source questions after activation. Interpretation helps retrieve evidence and does not turn model-translated operands into executable financial instructions.
+
+```powershell
+$capability = 'embed'  # Choose: embed, evidence, proposal, interpret
+@'
+import json, sys
+from decimal import Decimal
+from app.config import Settings
+from app.intake import proposes
+from app.model_adapters import ModelAdapter, ProviderUnavailable
+
+settings = Settings()
+if settings.provider != 'openai' or settings.provider_retries != 0:
+    raise SystemExit('Use the approved OpenAI configuration with retries disabled.')
+capability = sys.argv[1]
+model = ModelAdapter(settings)
+try:
+    if capability == 'embed':
+        [vector] = model.embed(['Canary record. The label is blue.'])
+        ok = len(vector) == settings.embedding_dimensions
+    elif capability == 'evidence':
+        ok = model.select_evidence('What is the label?', [{'id': 'canary', 'excerpt': 'The label is blue.'}]) == ['canary']
+    elif capability == 'proposal':
+        items = proposes({'snapshot': {'category': 'savings', 'sections': []}, 'product': 'demo savings',
+                          'body': 'The monthly minimum balance is INR 1200.', 'corpus': 'approved',
+                          'effective_date': None, 'canonical_url': 'https://canary.example.invalid/demo',
+                          'locator': 'Canary paragraph'}, model)
+        ok = any(i.definition.kind == 'balance' and i.definition.value.unit == 'INR'
+                 and i.definition.value.amount == Decimal('1200') for i in items)
+    elif capability == 'interpret':
+        result = model.interpret('क्या Demo Savings पर INR 1200 लागू है?', 'hi')
+        ok = 'demo savings' in result.casefold() and '1200' in result
+    else:
+        raise SystemExit('Choose an approved capability.')
+except (ProviderUnavailable, ValueError) as failure:
+    raise SystemExit(f'{capability} failed ({type(failure).__name__}).') from None
+finally:
+    print(json.dumps({'capability': capability, 'usage': vars(model.usage),
+                      'estimated_text_cost_usd': model.estimated_text_cost()}))
+if not ok:
+    raise SystemExit(f'{capability} returned an unexpected result.')
+'@ | docker compose @dc exec -T backend python - $capability
+if ($LASTEXITCODE -ne 0) { throw 'Stop and confirm endpoint capability, quota, and configuration.' }
+```
+
+For speech, get separate approval for the exact transcription model, test audio, retention, and budget. Set `COMPASS_SPEECH_MODEL` and `COMPASS_ALLOW_SPEECH_CALLS=true` in the private runtime file only for the canary. Use a small, consented or generated WAV containing an inert phrase with no personal data. Confirm the expected transcript locally. Disable speech again unless authorised to leave it enabled. Speech request counts are separate from text cost estimates. [Transcription API](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create) · [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data)
+
+```powershell
+docker compose @dc up -d --wait backend frontend
+$audioResult = Invoke-RestMethod "$base/api/v1/voice" -Method Post -ContentType 'audio/wav' `
+    -InFile evaluation/private/inert-canary.wav
+if ($audioResult.status -ne 'transcribed') { throw 'Speech canary failed.' }
+```
+
+Keyword chunks are indexed during ingestion. Start semantic indexing with one embedding batch and compile a small evidence page. Continue intake with `--after <next_after>` until no cursor is returned. Use no `--model` flag for deterministic-only intake. Continue paid indexing by explicit one-batch invocations within quota until `Indexed 0` confirms no current eligible chunks remain. The command skips stored vectors at the same provider/model and dimensions. A failed multi-batch transaction can discard earlier batches, so prefer one batch during the rehearsal. On provider unavailability, bad output, or exhausted quota, stop paid work and keep the candidate unpublished. Supply the three `COMPASS_COST_*_PER_MILLION_USD` rates from the approved price basis for text estimates. Reconcile actual spend in the provider project separately. The serving request limiter is per client and process, and it does not cap CLI provider traffic.
+
+```powershell
 docker compose @dc exec -T backend python -m app.search --release $candidate --max-batches 1
+docker compose @dc exec -T backend python -m app.intake $candidate --limit 5 --model
 ```
 
 ## 4. Review the rules and verify the first real answer
@@ -135,6 +216,12 @@ $item = '<exact reviewed item ID>'
 $reason = '<specific human review rationale>'
 Invoke-RestMethod "$base/api/v1/admin/releases/$candidate/review" -Method Post -Headers $review `
     -ContentType 'application/json' -Body (@{item_id=$item;decision='approved';rationale=$reason} | ConvertTo-Json)
+$candidateStatus = (Invoke-RestMethod "$base/api/v1/admin/status" -Headers $monitor).releases |
+    Where-Object release_id -eq $candidate | Select-Object -First 1
+if (-not $candidateStatus -or $candidateStatus.state -ne 'pending_approval' -or
+    @($candidateStatus.checks | Where-Object { -not $_.passed }).Count -gt 0) {
+    throw 'Candidate is ineligible for activation. Review source and validation evidence.'
+}
 Invoke-RestMethod "$base/api/v1/admin/releases/$candidate/activate" -Method Post -Headers $publish
 Invoke-RestMethod "$base/readyz"
 $question = '<independently checked factual question about an indexed approved product>'
@@ -142,7 +229,7 @@ Invoke-RestMethod "$base/api/v1/query" -Method Post -ContentType 'application/js
     -Body (@{query=$question;language='en';intent='information'} | ConvertTo-Json)
 ```
 
-Confirm readiness in `live` mode on the approved release. Match the answer’s amount, scope, source locator and version to the original. Then use one reviewed eligibility or fee request with the corresponding API `intent` and `assessment` to check deterministic execution. Keep outputs private.
+Activate only after all required approvals and the applicable index checks. HTTP 409 means the transition was blocked; inspect the candidate instead of retrying publication blindly. Confirm `/readyz` in live mode and match the first answer’s release ID, amount, scope, source locator and source version to the original. Next test a reviewed eligibility or fee calculation with the corresponding `intent` and `assessment`, a multi-turn question, Hindi or Hinglish retrieval if approved, and an unsupported attribute that must clarify or abstain. Keep these results private. If the provider is not yet authorised, the separately designated `deterministic-only` profile can prove cited keyword retrieval over the approved sample. Record that evidence separately from live acceptance.
 
 ## 5. Expand the inventory and run the fair comparison
 
@@ -152,21 +239,47 @@ Only after the sample passes, create `evaluation/private/full-manifest.json` wit
 $env:COMPASS_APPROVED_MANIFEST = (Resolve-Path evaluation/private/full-manifest.json).Path
 Invoke-RestMethod "$base/api/v1/admin/refresh" -Method Post -Headers $refresh `
     -ContentType 'application/json' -Body '{"scenario":"inventory"}'
-docker compose @dc up -d --force-recreate worker
+docker compose @dc run --rm --no-deps -T worker python -m app.evolve --manifest /runtime/manifest.json --once
 ```
 
-For the comparative run, use the same approved release, sources and configured provider for all three approaches. Run reviewed development cases first. The held-out commands are for the later authorised evaluation, with the custodian present, the existing locked backend environment and explicit spend approval. Record the Git commit alongside the JSONL outputs. Apply independent human judgements to the recorded outputs before reporting correctness.
+Before starting the schedule, validate the full-inventory candidate using the same review and indexing gates as the sample. Measure actual run duration and the age of each source’s latest successful version check, including any outside the bounded operations view. Repeat through at least one scheduled refresh cycle and retain private per-run totals. The full authorised inventory must be checked within 24 hours. The configured 20-hour start interval leaves a nominal four hours of headroom. If duration, repeated failures or permitted rate limits consume that margin, record the shortfall and agree an authorised schedule or supplied feed before claiming freshness. Failed attempts do not renew freshness. Do not publish another release if an affected rule or source is unresolved.
+
+```powershell
+docker compose @dc up -d --force-recreate worker
+@'
+COPY (
+  SELECT s.canonical_url, v.content_hash,
+         GREATEST(v.fetched_at, successful.fetched_at) AS last_verified,
+         EXISTS (SELECT 1 FROM source_quarantine q WHERE q.version_id = v.id) AS quarantined
+  FROM releases r JOIN release_members rm ON rm.release_id = r.id
+  JOIN source_versions v ON v.id = rm.source_version_id JOIN sources s ON s.id = v.source_id
+  LEFT JOIN LATERAL (
+      SELECT max(COALESCE(a.fetched_at, a.checked_at)) AS fetched_at
+      FROM crawl_attempts a WHERE a.source_version_id = v.id AND a.kind = 'document' AND a.status = 'indexed'
+  ) successful ON true
+  WHERE r.active AND r.corpus = 'approved' ORDER BY s.canonical_url
+) TO STDOUT WITH (FORMAT CSV, HEADER);
+'@ | docker compose @dc exec -T db psql -X -q -U compass -d compass -v ON_ERROR_STOP=1 > evaluation/private/active-freshness.csv
+```
+
+Compare that active-member export and the latest refresh job’s `impact.coverage` to the independent authorised inventory. An active-member CSV excludes authorised URLs that were never indexed. List those explicitly as missing or excluded in the coverage ledger. Keep attempts with HTTP 403, 429, timeout, incomplete extraction, or stale evidence separate from successfully rechecked content.
+
+## 6. Run the fair comparison
+
+Use the same active approved release, source versions, questions, language settings, model IDs, retrieval depth, and output budget for Vector RAG, Hybrid RAG and AU Compass. Run reviewed development cases first. The held-out commands are for the custodian’s later authorised evaluation after a distinct final set is independently reviewed and sealed. Keep expected answers and adjudication out of prompts, ingestion and tuning. Record the exact Git commit, dirty status, rate card, container image, dataset hash and release. Pause scheduled refresh during the pinned run if needed and ensure the active source evidence remains fresh. Approve a call cap per selected set and stop on unavailability or quota failure. Run in a quiet provider project window to reconcile observed usage. Per-approach estimates include shared translation and embedding and must not be summed as billed spend. Keep harness latency separate from end-to-end browser or public API latency.
 
 ```powershell
 docker compose @dc exec -T backend mkdir -p /evaluation/datasets
 docker compose @dc cp evaluation/datasets/. backend:/evaluation/datasets/
+git rev-parse HEAD > evaluation/private/benchmark-commit.txt
+git status --short > evaluation/private/benchmark-git-status.txt
 docker compose @dc cp evaluation/private/reviewed-development.json backend:/tmp/development.json
 docker compose @dc exec -T backend python -m app.g5_benchmark /tmp/development.json --live --limit 20 `
     > evaluation/private/development-results.jsonl
 
 Push-Location backend
 try {
-    .\.venv\Scripts\python.exe -m app.eval_dataset freeze ../evaluation/private/final.json `
+    uv run --locked python -m app.eval_dataset freeze ../evaluation/private/final.json `
         > ../evaluation/private/seal.json
     if ($LASTEXITCODE -ne 0) { throw 'Holdout integrity checks failed.' }
 } finally { Pop-Location }
@@ -176,3 +289,29 @@ $caseCount = (Get-Content -Raw evaluation/private/final.json | ConvertFrom-Json)
 docker compose @dc exec -T backend python -m app.g5_benchmark /tmp/final.json --split held-out `
     --seal /tmp/seal.json --live --limit $caseCount > evaluation/private/final-results.jsonl
 ```
+
+Score the captured run offline using one adjudicated record per case and approach. Keep unjudged, blocked, failed and timed-out rows visible with their denominators. Passing `--judges` to the live runner would run the requests again. Use the existing scorer instead, after independently reviewing the captured results in the private workspace.
+
+```powershell
+Push-Location backend
+try {
+@'
+import json
+from pathlib import Path
+from pydantic import TypeAdapter
+from app.g5_benchmark import Judge, review_metrics
+
+private = Path('../evaluation/private')
+records = [json.loads(line) for line in (private / 'final-results.jsonl').read_text(encoding='utf-8').splitlines()]
+rows = [record for record in records if 'case' in record and 'approach' in record]
+if not rows or len({(row['case'], row['approach']) for row in rows}) != len(rows):
+    raise SystemExit('Use one complete result capture from a single run.')
+reviews = TypeAdapter(list[Judge]).validate_json((private / 'judgements.json').read_bytes())
+print(json.dumps(review_metrics(rows, reviews), indent=2))
+'@ | uv run --locked python - > ../evaluation/private/final-adjudication.json
+} finally { Pop-Location }
+```
+
+## 7. AWS rehearsal after separate approval
+
+Follow the [Mumbai rehearsal plan](deployment/aws/README.md) with the supplied Identity Center profile, MFA, existing SSM instance profile, approved x86_64 AMI, subnet, IAM permissions and approved spend. Review a change set before any execution. The existing template is a single host with encrypted EBS, Docker/pgvector persistence, and no inbound security group rules. Nginx serves loopback HTTP through an authorised SSM tunnel. Public HTTPS termination, a domain and certificate, public ingress controls, managed secret delivery, CloudWatch routing, and an independently tested restore are separate deployment gates. Use the organiser’s existing budget and confirm actual spend twice daily. Billing notifications lag, so keep a manual spend and teardown plan. [AWS budget guidance](https://docs.aws.amazon.com/cost-management/latest/userguide/bcm-lite-use-budget.html) · [SSM port forwarding](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-sessions-start.html#sessions-start-port-forwarding)

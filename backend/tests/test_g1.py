@@ -14,6 +14,7 @@ from app.crawl import (
     FixtureTransport,
     Manifest,
     NetworkTransport,
+    Response,
     canonical_url,
     public_ip,
     sitemap_entries,
@@ -85,6 +86,44 @@ def test_redirects_are_checked_before_destination_is_fetched(manifest):
         transport.responses[original]["headers"]["location"] = dest
         denied = crawler.fetch(original, "document")
         assert denied.status == "failed" and denied.requests == 1
+
+
+def test_robots_access_denial_survives_discovery_without_fetching_scoped_urls(manifest):
+    transport = FixtureTransport(FIXTURES, manifest.max_bytes, {ORIGIN + "/robots.txt": {"status": 403}})
+    crawler = Crawler(manifest, transport)
+
+    attempts, urls = crawler.discover()
+
+    assert not urls and len(attempts) == 1
+    assert attempts[0].status == "failed" and attempts[0].requests == 0
+    assert attempts[0].reason == "robots policy unavailable (HTTP 403)"
+
+
+@pytest.mark.parametrize(
+    ("status", "retry_after", "requests", "delay"),
+    [(403, None, 1, None), (429, "7", 2, 7), (503, "120", 1, None)],
+)
+def test_http_failures_respect_bounded_retry_and_keep_failure_status(
+    manifest, monkeypatch, status, retry_after, requests, delay
+):
+    waits = []
+    monkeypatch.setattr("app.crawl.time.sleep", waits.append)
+    response = Response(status, {"retry-after": retry_after} if retry_after else {}, b"Denied")
+    crawler = Crawler(
+        manifest.model_copy(update={"retries": 1}),
+        lambda url: Response(404, {}) if url.endswith("/robots.txt") else response,
+    )
+    crawler.prepare_robots()
+
+    attempt = crawler.fetch(ORIGIN + "/support/statements", "document")
+
+    assert (attempt.status, attempt.reason, attempt.requests, attempt.body) == (
+        "failed",
+        f"HTTP {status}",
+        requests,
+        b"",
+    )
+    assert [wait for wait in waits if wait >= 7] == ([delay] if delay is not None else [])
 
 
 def test_html_preserves_financial_table_rows_faqs_links_and_explicit_dates():
