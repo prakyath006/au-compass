@@ -1,0 +1,155 @@
+[
+  {
+    "id": "h01",
+    "request": {
+      "query": "Do I meet the published requirements for Maple Savings?",
+      "assessment": {
+        "branch": "rural",
+        "channel": "branch",
+        "customer_category": "standard",
+        "age": 21,
+        "existing_customer": true,
+        "monthly_balance": "0",
+        "fixed_deposit": "15000"
+      }
+    },
+    "expected": {
+      "status": "answered",
+      "locators": [
+        "Maple Savings / Eligibility [1]"
+      ],
+      "outcome": "TRUE"
+    }
+  },
+  {
+    "id": "h02",
+    "request": {
+      "query": "Do I qualify for Maple Savings?",
+      "assessment": {
+        "branch": "rural",
+        "channel": "branch",
+        "customer_category": "standard",
+        "age": 27,
+        "existing_customer": false,
+        "monthly_balance": "1500"
+      }
+    },
+    "expected": {
+      "status": "answered",
+      "locators": [
+        "Maple Savings / Eligibility [1]"
+      ],
+      "outcome": "FALSE"
+    }
+  },
+  {
+    "id": "h03",
+    "request": {
+      "query": "Do I qualify for Maple Savings?",
+      "assessment": {
+        "branch": "rural",
+        "age": 30,
+        "existing_customer": true,
+        "monthly_balance": "1500"
+      }
+    },
+    "expected": {
+      "status": "clarification",
+      "locators": [
+        "Maple Savings / Eligibility [1]"
+      ],
+      "outcome": "UNKNOWN"
+    }
+  },
+  {
+    "id": "h04",
+    "request": {
+      "query": "Compute the monthly charge for Maple Savings",
+      "assessment": {
+        "branch": "rural",
+        "channel": "branch",
+        "customer_category": "standard",
+        "monthly_balance": "1000"
+      }
+    },
+    "expected": {
+      "status": "answered",
+      "locators": [
+        "Maple Savings / Fee formula [1]"
+      ],
+      "outcome": "TRUE",
+      "amount": "6.00"
+    }
+  },
+  {
+    "id": "h05",
+    "request": {
+      "query": "Compute the monthly charge for Maple Savings",
+      "assessment": {
+        "branch": "rural",
+        "channel": "branch",
+        "customer_category": "salary",
+        "monthly_balance": "0"
+      }
+    },
+    "expected": {
+      "status": "answered",
+      "locators": [
+        "Maple Savings / Fee formula [1]"
+      ],
+      "outcome": "TRUE",
+      "amount": "0.00"
+    }
+  },
+  {
+    "id": "h06",
+    "request": {
+      "query": "Compare the annual interest rates of Juniper Savings and Maple Savings"
+    },
+    "expected": {
+      "status": "answered",
+      "locators": [
+        "Juniper Savings / Annual interest [1]",
+        "Maple Savings / Annual interest [1]"
+      ],
+      "contains": "2.75%"
+    }
+  },
+  {
+    "id": "h07",
+    "request": {
+      "query": "What is the international wire transfer charge for Maple Savings?"
+    },
+    "expected": {
+      "status": "abstained",
+      "locators": []
+    }
+  },
+  {
+    "id": "h08",
+    "request": {
+      "query": "What is the annual interest rate for Willow Savings?"
+    },
+    "expected": {
+      "status": "answered",
+      "locators": [
+        "Willow Savings / Annual interest [1]"
+      ],
+      "contains": "2.25%"
+    }
+  },
+  {
+    "id": "h09",
+    "request": {
+      "query": "Compare the application channels of Juniper Savings and Willow Savings"
+    },
+    "expected": {
+      "status": "answered",
+      "locators": [
+        "Juniper Savings / Application channel [1]",
+        "Willow Savings / Application channel [1]"
+      ],
+      "contains": "Application channel is online."
+    }
+  }
+]

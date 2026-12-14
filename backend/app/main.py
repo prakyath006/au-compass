@@ -17,6 +17,7 @@ from app.api import MAX_QUERY_LENGTH, Claim, QueryRequest, QueryResponse, Readin
 from app.config import Settings
 from app.db import database_engine
 from app.g1_query import answer_g1, check_mode, ready_release
+from app.g2_query import answer_g2
 from app.model_adapters import ProviderUnavailable
 from app.retrieval import active_release, retrieve
 from app.security import contains_sensitive_data, sanitize
@@ -206,8 +207,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 request_id, 422, "sensitive_input", "Remove sensitive information and try again."
             )
 
-        def result(status, answer, release=None, citations=(), http_status=200):
-            claims = [Claim(text=citation.excerpt, citation_ids=[citation.id]) for citation in citations]
+        def result(status, answer, release=None, citations=(), http_status=200, **extensions):
+            claims = extensions.pop(
+                "claims", [Claim(text=citation.excerpt, citation_ids=[citation.id]) for citation in citations]
+            )
             payload = QueryResponse(
                 request_id=request_id,
                 session_id=body.session_id or uuid4(),
@@ -218,11 +221,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 claims=claims,
                 mode=settings.provider_mode,
                 latency_ms=round((perf_counter() - request.state.started) * 1000),
+                **extensions,
             )
             return payload if http_status == 200 else JSONResponse(jsonable_encoder(payload), http_status)
 
         try:
             check_mode(settings)
+            if settings.retrieval_profile == "g2-local":
+                with engine.connect() as connection:
+                    release, solution = answer_g2(
+                        connection, cleaned, body.language, settings, body.intent, body.assessment
+                    )
+                if not release:
+                    return result(
+                        "unavailable", "The selected knowledge release is unavailable.", http_status=503
+                    )
+                return result(
+                    solution.status,
+                    solution.answer,
+                    release,
+                    solution.citations,
+                    claims=solution.claims,
+                    clarification=solution.clarification,
+                    product_matches=solution.matches,
+                    execution_traces=solution.traces,
+                )
             if settings.retrieval_profile == "g0":
                 with engine.connect() as connection:
                     release = active_release(connection)

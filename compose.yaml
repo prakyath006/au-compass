@@ -22,9 +22,17 @@ services:
       COMPASS_DATABASE_URL: postgresql+psycopg://compass:${POSTGRES_PASSWORD:?Set a local password in .env}@db:5432/compass
       COMPASS_PROVIDER_MODE: ${COMPASS_PROVIDER_MODE:?Set the provider mode in .env}
       COMPASS_RETRIEVAL_PROFILE: ${COMPASS_RETRIEVAL_PROFILE:-g0}
-    command: ["sh", "-ec", "alembic upgrade head && python -m app.ingestion /fixtures"]
+    command:
+      - sh
+      - -ec
+      - |
+        alembic upgrade head
+        python -m app.ingestion /fixtures/synthetic
+        if [ "$$COMPASS_RETRIEVAL_PROFILE" = "g2-local" ]; then
+          python -m app.g2_seed /fixtures --review-file /fixtures/g2/reviews.json
+        fi
     volumes:
-      - ./fixtures/synthetic:/fixtures:ro
+      - ./fixtures:/fixtures:ro
     depends_on:
       db:
         condition: service_healthy

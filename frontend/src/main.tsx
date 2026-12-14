@@ -14,10 +14,12 @@ interface Citation {
 }
 
 interface QueryResponse {
-  status: 'answered' | 'abstained'
+  status: 'answered' | 'clarification' | 'abstained'
   mode: 'fixture'
   answer: string
   citations: Citation[]
+  clarification?: string | null
+  product_matches?: { product: string; satisfied: string[]; unsatisfied: string[]; unknown: string[] }[]
 }
 
 type Result = { kind: 'idle' | 'loading' } | { kind: 'error'; message: string } |
@@ -47,7 +49,7 @@ function App() {
           ? 'Remove sensitive information and try again.'
           : 'AU Compass could not answer right now. Try again.'
         setResult({ kind: 'error', message })
-      } else if (data.mode === 'fixture' && ['answered', 'abstained'].includes(data.status)) {
+      } else if (data.mode === 'fixture' && ['answered', 'clarification', 'abstained'].includes(data.status)) {
         setResult({ kind: 'response', data })
       } else {
         setResult({ kind: 'error', message: 'The synthetic knowledge service is unavailable.' })
@@ -84,9 +86,19 @@ function App() {
         {result.kind === 'response' && (
           <section className="rounded-xl border border-slate-200 bg-white p-5" aria-labelledby="result-heading">
             <h2 id="result-heading" className="text-lg font-semibold">
-              {result.data.status === 'answered' ? 'Answer' : 'Insufficient evidence'}
+              {result.data.status === 'answered' ? 'Answer' : result.data.status === 'clarification'
+                ? 'More information needed' : 'Insufficient evidence'}
             </h2>
-            <p className="mt-2">{result.data.answer}</p>
+            <p className="mt-2 whitespace-pre-line">{result.data.answer}</p>
+            {result.data.clarification && <p className="mt-2 font-medium">{result.data.clarification}</p>}
+            {result.data.product_matches?.map(match => (
+              <div key={match.product} className="mt-3">
+                <h3 className="font-semibold capitalize">{match.product}</h3>
+                {match.satisfied.length > 0 && <p>Satisfied · {match.satisfied.join(', ')}</p>}
+                {match.unsatisfied.length > 0 && <p>Unsatisfied · {match.unsatisfied.join(', ')}</p>}
+                {match.unknown.length > 0 && <p>Unknown · {match.unknown.join(', ')}</p>}
+              </div>
+            ))}
             {result.data.citations.length > 0 && (
               <div className="mt-5 border-t border-slate-200 pt-4">
                 <h3 className="font-semibold">Source evidence</h3>

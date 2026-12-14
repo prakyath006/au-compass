@@ -5,7 +5,12 @@ from app.search import corpus_release, safe_evidence, search
 
 
 def check_mode(settings):
-    permitted = {"g0": {"fixture"}, "g1-local": {"fixture"}, "g1-approved": {"deterministic-only", "live"}}
+    permitted = {
+        "g0": {"fixture"},
+        "g1-local": {"fixture"},
+        "g1-approved": {"deterministic-only", "live"},
+        "g2-local": {"fixture"},
+    }
     if settings.provider_mode not in permitted[settings.retrieval_profile]:
         raise ProviderUnavailable("provider mode is incompatible with the selected corpus")
     if settings.provider_mode == "live":
@@ -13,7 +18,17 @@ def check_mode(settings):
 
 
 def ready_release(connection, settings):
-    release = corpus_release(connection, settings.retrieval_profile.removeprefix("g1-"))
+    release = corpus_release(connection, settings.retrieval_profile.split("-", 1)[1])
+    if (
+        release
+        and settings.retrieval_profile == "g2-local"
+        and not connection.execute(
+            text("""SELECT EXISTS (SELECT 1 FROM knowledge_items WHERE release_id=:release
+               AND validation='valid' AND approval='approved')"""),
+            {"release": release},
+        ).scalar_one()
+    ):
+        return None
     if release and settings.provider_mode == "live":
         missing = connection.execute(
             text("""

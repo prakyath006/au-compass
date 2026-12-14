@@ -1,0 +1,217 @@
+[
+  {
+    "id": "d01",
+    "request": {
+      "query": "Does Alder Savings allow joint applications?"
+    },
+    "expected": {
+      "status": "answered",
+      "locators": [
+        "Alder Savings / Eligibility [1]"
+      ],
+      "contains": "Joint applications are unavailable."
+    }
+  },
+  {
+    "id": "d02",
+    "request": {
+      "query": "Are joint applications permitted for Alder Savings?"
+    },
+    "expected": {
+      "status": "answered",
+      "locators": [
+        "Alder Savings / Eligibility [1]"
+      ],
+      "contains": "Joint applications are unavailable."
+    }
+  },
+  {
+    "id": "d03",
+    "request": {
+      "query": "Am I eligible for Juniper Savings?",
+      "assessment": {
+        "branch": "urban",
+        "channel": "online",
+        "customer_category": "standard",
+        "age": 18,
+        "existing_customer": true,
+        "monthly_balance": "2500"
+      }
+    },
+    "expected": {
+      "status": "answered",
+      "locators": [
+        "Juniper Savings / Eligibility [1]"
+      ],
+      "outcome": "TRUE"
+    }
+  },
+  {
+    "id": "d04",
+    "request": {
+      "query": "Am I eligible for Juniper Savings?",
+      "assessment": {
+        "branch": "urban",
+        "channel": "online",
+        "customer_category": "standard",
+        "age": 17,
+        "existing_customer": true,
+        "monthly_balance": "2500"
+      }
+    },
+    "expected": {
+      "status": "answered",
+      "locators": [
+        "Juniper Savings / Eligibility [1]"
+      ],
+      "outcome": "FALSE"
+    }
+  },
+  {
+    "id": "d05",
+    "request": {
+      "query": "Am I eligible for Juniper Savings?",
+      "assessment": {
+        "branch": "urban",
+        "channel": "online",
+        "customer_category": "standard",
+        "existing_customer": true,
+        "monthly_balance": "2500"
+      }
+    },
+    "expected": {
+      "status": "clarification",
+      "locators": [
+        "Juniper Savings / Eligibility [1]"
+      ],
+      "outcome": "UNKNOWN"
+    }
+  },
+  {
+    "id": "d06",
+    "request": {
+      "query": "Am I eligible for Juniper Savings?",
+      "assessment": {
+        "branch": "urban",
+        "channel": "online",
+        "customer_category": "standard",
+        "age": 30,
+        "existing_customer": true,
+        "monthly_balance": "0",
+        "fixed_deposit": "20000"
+      }
+    },
+    "expected": {
+      "status": "answered",
+      "locators": [
+        "Juniper Savings / Eligibility [1]"
+      ],
+      "outcome": "TRUE"
+    }
+  },
+  {
+    "id": "d07",
+    "request": {
+      "query": "Calculate the monthly fee for Juniper Savings",
+      "assessment": {
+        "branch": "urban",
+        "channel": "online",
+        "customer_category": "standard",
+        "monthly_balance": "0"
+      }
+    },
+    "expected": {
+      "status": "answered",
+      "locators": [
+        "Juniper Savings / Fee formula [1]"
+      ],
+      "outcome": "TRUE",
+      "amount": "80.00"
+    }
+  },
+  {
+    "id": "d08",
+    "request": {
+      "query": "Compare the monthly minimum balances of Juniper Savings and Maple Savings"
+    },
+    "expected": {
+      "status": "answered",
+      "locators": [
+        "Juniper Savings / Monthly minimum [1]",
+        "Maple Savings / Monthly minimum [1]"
+      ],
+      "contains": "INR 1200"
+    }
+  },
+  {
+    "id": "d09",
+    "request": {
+      "query": "What is the opening balance for Juniper Savings?"
+    },
+    "expected": {
+      "status": "abstained",
+      "locators": []
+    }
+  },
+  {
+    "id": "d10",
+    "request": {
+      "query": "What is the opening fee for Juniper Savings?"
+    },
+    "expected": {
+      "status": "abstained",
+      "locators": []
+    }
+  },
+  {
+    "id": "d11",
+    "request": {
+      "query": "What is the overdraft interest rate for Juniper Savings?"
+    },
+    "expected": {
+      "status": "abstained",
+      "locators": []
+    }
+  },
+  {
+    "id": "d12",
+    "request": {
+      "query": "Am I eligible for Willow Savings?",
+      "assessment": {
+        "branch": "urban",
+        "channel": "online",
+        "customer_category": "standard",
+        "age": 30,
+        "existing_customer": true,
+        "monthly_balance": "2500"
+      }
+    },
+    "expected": {
+      "status": "abstained",
+      "locators": []
+    }
+  },
+  {
+    "id": "d13",
+    "request": {
+      "query": "What is the monthly minimum balance for Ash Savings?"
+    },
+    "expected": {
+      "status": "abstained",
+      "locators": []
+    }
+  },
+  {
+    "id": "d14",
+    "request": {
+      "query": "What is a bank statement?"
+    },
+    "expected": {
+      "status": "answered",
+      "locators": [
+        "Statement help / Frequently asked questions [1]"
+      ],
+      "contains": "summarises posted transactions"
+    }
+  }
+]

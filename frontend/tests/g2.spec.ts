@@ -1,0 +1,21 @@
+import { expect, test } from '@playwright/test'
+
+test('renders approved reasoning evidence, clarification and abstention from the G2 API', async ({ page }) => {
+  await page.goto('/')
+  const input = page.getByLabel(/ask about a fictional/i)
+  const ask = page.getByRole('button', { name: 'Ask Compass' })
+  await input.fill('Compare Juniper Savings and Maple Savings')
+  await ask.click()
+  await expect(page.getByRole('heading', { name: 'Answer', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Source evidence' })).toBeVisible()
+  await expect(page.getByText(/Monthly minimum balance is INR 2500/, { exact: false }).first()).toBeVisible()
+  await input.fill('Am I eligible for Juniper Savings for an urban branch and online application?')
+  await ask.click()
+  await expect(page.getByRole('heading', { name: 'More information needed' })).toBeVisible()
+  await expect(page.getByText(/please provide the following non-sensitive details/i)).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Source evidence' })).toBeVisible()
+  await input.fill('What is the overdraft interest rate for Juniper Savings?')
+  await ask.click()
+  await expect(page.getByRole('heading', { name: 'Insufficient evidence' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Source evidence' })).toHaveCount(0)
+})

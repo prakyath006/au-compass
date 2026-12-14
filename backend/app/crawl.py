@@ -147,10 +147,14 @@ class Response:
 
 
 class FixtureTransport:
-    def __init__(self, directory: Path, maximum: int):
+    def __init__(self, directory: Path, maximum: int, responses: dict | None = None):
         self.directory = directory.resolve()
         self.maximum = maximum
-        self.responses = json.loads((directory / "responses.json").read_text(encoding="utf-8"))
+        self.responses = (
+            json.loads((directory / "responses.json").read_text(encoding="utf-8"))
+            if responses is None
+            else responses
+        )
 
     def __call__(self, url: str) -> Response:
         entry = self.responses.get(url, {"status": 404})

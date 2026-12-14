@@ -14,7 +14,7 @@ class Settings(BaseSettings):
 
     database_url: SecretStr
     provider_mode: Literal["fixture", "live", "deterministic-only"]
-    retrieval_profile: Literal["g0", "g1-local", "g1-approved"] = "g0"
+    retrieval_profile: Literal["g0", "g1-local", "g1-approved", "g2-local"] = "g0"
     retrieval_k: int = Field(default=8, ge=1, le=30)
     rrf_constant: int = Field(default=60, ge=1, le=1000)
     allow_provider_calls: bool = False

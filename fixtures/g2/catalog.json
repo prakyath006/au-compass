@@ -1,0 +1,46 @@
+{
+  "document_rules": [
+    {
+      "url": "https://banking.example.invalid/products/juniper/",
+      "prefix": true,
+      "product": "juniper savings",
+      "context": "juniper savings"
+    },
+    {
+      "url": "https://banking.example.invalid/products/maple/",
+      "prefix": true,
+      "product": "maple savings",
+      "context": "maple savings"
+    },
+    {
+      "url": "https://banking.example.invalid/products/willow/",
+      "prefix": true,
+      "product": "willow savings",
+      "context": "willow savings"
+    },
+    {
+      "url": "https://banking.example.invalid/products/ash/",
+      "prefix": true,
+      "product": "ash savings",
+      "context": "ash savings"
+    }
+  ],
+  "documents": [
+    {
+      "url": "https://banking.example.invalid/products/juniper/terms",
+      "file": "juniper.html"
+    },
+    {
+      "url": "https://banking.example.invalid/products/maple/terms",
+      "file": "maple.html"
+    },
+    {
+      "url": "https://banking.example.invalid/products/willow/terms",
+      "file": "willow.html"
+    },
+    {
+      "url": "https://banking.example.invalid/products/ash/terms",
+      "file": "ash.html"
+    }
+  ]
+}

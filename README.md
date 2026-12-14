@@ -98,6 +98,14 @@ Set `COMPASS_RETRIEVAL_PROFILE=g1-local` and `COMPASS_PROVIDER_MODE=fixture` bef
 
 Approved-source crawling requires a separate manifest with confirmed scope and an approval reference, plus `COMPASS_ALLOW_LIVE_CRAWL=1`. The repository includes no approved live scope. Provider calls require `g1-approved`, `live`, `COMPASS_ALLOW_PROVIDER_CALLS=true`, an explicit `COMPASS_PROVIDER`, both model IDs and the embedding dimensions. Use `COMPASS_OPENAI_API_KEY` for OpenAI or the organiser-approved AWS credential chain and `COMPASS_AWS_REGION` for Bedrock. Bedrock embedding requests use the Titan Text Embeddings V2 request format. Once calls are authorised, run `python -m app.model_adapters --canary` to test one embedding and one evidence selection on inert text. Then run `python -m app.search` to populate the approved release's cache before enabling live queries. The separate `g1-approved` and `deterministic-only` configuration uses excerpts without model calls. See the [G1 report](evaluation/reports/g1/REPORT.md) for scope and evidence.
 
+## G2 local compiler and reasoning
+
+Use an isolated Compose project with pgvector and set `COMPASS_RETRIEVAL_PROFILE=g2-local` and `COMPASS_PROVIDER_MODE=fixture`. Run `docker compose --profile app up --build`. The initializer migrates the database, ingests the synthetic sources, and applies only approvals pinned in `fixtures/g2/reviews.json`. The approved fixtures and the local reviewer command operate on the active synthetic release.
+
+Try `Compare Juniper Savings and Maple Savings` or `Am I eligible for Juniper Savings for an urban branch and online application?`. The API also accepts an optional `intent` and an `assessment` object. The assessment can hold age, monthly balance, fixed deposit, existing-customer status, branch category, application channel, customer category, maximum minimum balance, and a requested benefit. Use decimal strings for money and JSON booleans for existing-customer status. Omitted inputs remain unknown. `execution_traces` is an additive response field for applicable assessments. Results describe the indexed fictional products and indicate published conditions only.
+
+Run `python -m app.compiler compile <candidate-file>` or `python -m app.compiler review <item-id> <approved|rejected|revoked> --reviewer <name> --rationale <reason>` from `backend/` with local database credentials. See the [G2 report](evaluation/reports/g2/REPORT.md) for verification and comparison commands.
+
 ## Collaborating
 
 - Update your local `main` from `origin` before creating a short-lived `feature/...` branch.

@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import UUID4, BaseModel, ConfigDict, Field
 
+from app.banking import Assessment, Execution
+
 MAX_QUERY_LENGTH = 500
 Mode = Literal["fixture", "live", "deterministic-only"]
 
@@ -14,6 +16,8 @@ class QueryRequest(BaseModel):
     query: str = Field(min_length=1, max_length=MAX_QUERY_LENGTH)
     session_id: UUID4 | None = None
     language: Literal["auto", "en", "hi", "hinglish"] = "auto"
+    intent: Literal["information", "eligibility", "comparison", "fee", "discovery"] | None = None
+    assessment: Assessment | None = None
 
 
 class Citation(BaseModel):
@@ -56,6 +60,7 @@ class QueryResponse(BaseModel):
     clarification: str | None = None
     escalation: Escalation | None = None
     product_matches: list[ProductMatch] = Field(default_factory=list)
+    execution_traces: list[Execution] = Field(default_factory=list)
     knowledge_release: str | None = None
     mode: Mode
     latency_ms: int = Field(ge=0)

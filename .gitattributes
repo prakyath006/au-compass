@@ -1,1 +1,2 @@
 *.pdf binary
+fixtures/**/*.html text eol=lf

@@ -1,0 +1,435 @@
+[
+  {
+    "product": "juniper savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/juniper/terms",
+    "locator": "Juniper Savings / Eligibility [1]",
+    "definition": {
+      "kind": "eligibility",
+      "effective_date": "2026-11-01",
+      "scope": {
+        "branch": "urban",
+        "channel": "online"
+      },
+      "rule": {
+        "op": "and",
+        "args": [
+          {
+            "op": "gte",
+            "field": "age",
+            "value": "18"
+          },
+          {
+            "op": "eq",
+            "field": "existing_customer",
+            "value": true
+          },
+          {
+            "op": "or",
+            "args": [
+              {
+                "op": "gte",
+                "field": "monthly_balance",
+                "value": "2500"
+              },
+              {
+                "op": "gte",
+                "field": "fixed_deposit",
+                "value": "20000"
+              },
+              {
+                "op": "eq",
+                "field": "customer_category",
+                "value": "salary"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "juniper savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/juniper/terms",
+    "locator": "Juniper Savings / Fee formula [1]",
+    "definition": {
+      "kind": "fee",
+      "effective_date": "2026-11-01",
+      "scope": {
+        "branch": "urban",
+        "channel": "online"
+      },
+      "fee": {
+        "threshold": "2500",
+        "percent": "5",
+        "cap": "80",
+        "exception": {
+          "op": "eq",
+          "field": "customer_category",
+          "value": "salary"
+        }
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "juniper savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/juniper/terms",
+    "locator": "Juniper Savings / Monthly minimum [1]",
+    "definition": {
+      "kind": "balance",
+      "effective_date": "2026-11-01",
+      "value": {
+        "unit": "INR",
+        "amount": "2500"
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "juniper savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/juniper/terms",
+    "locator": "Juniper Savings / Application channel [1]",
+    "definition": {
+      "kind": "channel",
+      "effective_date": "2026-11-01",
+      "value": {
+        "unit": "channel",
+        "text": "online"
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "juniper savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/juniper/terms",
+    "locator": "Juniper Savings / Benefits [1]",
+    "definition": {
+      "kind": "benefit",
+      "effective_date": "2026-11-01",
+      "value": {
+        "unit": "text",
+        "text": "digital statements"
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "juniper savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/juniper/terms",
+    "locator": "Juniper Savings / Annual interest [1]",
+    "definition": {
+      "kind": "interest",
+      "effective_date": "2026-11-01",
+      "value": {
+        "unit": "percent_per_year",
+        "amount": "2.75"
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "maple savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/maple/terms",
+    "locator": "Maple Savings / Eligibility [1]",
+    "definition": {
+      "kind": "eligibility",
+      "effective_date": null,
+      "scope": {
+        "branch": "rural",
+        "channel": "branch"
+      },
+      "rule": {
+        "op": "and",
+        "args": [
+          {
+            "op": "gte",
+            "field": "age",
+            "value": "21"
+          },
+          {
+            "op": "eq",
+            "field": "existing_customer",
+            "value": true
+          },
+          {
+            "op": "or",
+            "args": [
+              {
+                "op": "gte",
+                "field": "monthly_balance",
+                "value": "1200"
+              },
+              {
+                "op": "gte",
+                "field": "fixed_deposit",
+                "value": "15000"
+              },
+              {
+                "op": "eq",
+                "field": "customer_category",
+                "value": "salary"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "maple savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/maple/terms",
+    "locator": "Maple Savings / Fee formula [1]",
+    "definition": {
+      "kind": "fee",
+      "effective_date": null,
+      "scope": {
+        "branch": "rural",
+        "channel": "branch"
+      },
+      "fee": {
+        "threshold": "1200",
+        "percent": "3",
+        "cap": "50",
+        "exception": {
+          "op": "eq",
+          "field": "customer_category",
+          "value": "salary"
+        }
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "maple savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/maple/terms",
+    "locator": "Maple Savings / Monthly minimum [1]",
+    "definition": {
+      "kind": "balance",
+      "effective_date": null,
+      "value": {
+        "unit": "INR",
+        "amount": "1200"
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "maple savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/maple/terms",
+    "locator": "Maple Savings / Application channel [1]",
+    "definition": {
+      "kind": "channel",
+      "effective_date": null,
+      "value": {
+        "unit": "channel",
+        "text": "branch"
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "maple savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/maple/terms",
+    "locator": "Maple Savings / Benefits [1]",
+    "definition": {
+      "kind": "benefit",
+      "effective_date": null,
+      "value": {
+        "unit": "text",
+        "text": "branch assistance"
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "maple savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/maple/terms",
+    "locator": "Maple Savings / Annual interest [1]",
+    "definition": {
+      "kind": "interest",
+      "effective_date": null,
+      "value": {
+        "unit": "percent_per_year",
+        "amount": "2.50"
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "willow savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/willow/terms",
+    "locator": "Willow Savings / Eligibility [1]",
+    "definition": {
+      "kind": "eligibility",
+      "effective_date": null,
+      "scope": {
+        "branch": "urban",
+        "channel": "online"
+      },
+      "rule": {
+        "op": "and",
+        "args": [
+          {
+            "op": "gte",
+            "field": "age",
+            "value": "21"
+          },
+          {
+            "op": "eq",
+            "field": "existing_customer",
+            "value": true
+          },
+          {
+            "op": "or",
+            "args": [
+              {
+                "op": "gte",
+                "field": "monthly_balance",
+                "value": "1500"
+              },
+              {
+                "op": "gte",
+                "field": "fixed_deposit",
+                "value": "12000"
+              },
+              {
+                "op": "eq",
+                "field": "customer_category",
+                "value": "salary"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "willow savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/willow/terms",
+    "locator": "Willow Savings / Fee formula [1]",
+    "definition": {
+      "kind": "fee",
+      "effective_date": null,
+      "scope": {
+        "branch": "urban",
+        "channel": "online"
+      },
+      "fee": {
+        "threshold": "1500",
+        "percent": "4",
+        "cap": "60",
+        "exception": {
+          "op": "eq",
+          "field": "customer_category",
+          "value": "salary"
+        }
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "willow savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/willow/terms",
+    "locator": "Willow Savings / Monthly minimum [1]",
+    "definition": {
+      "kind": "balance",
+      "effective_date": null,
+      "value": {
+        "unit": "INR",
+        "amount": "1500"
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "willow savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/willow/terms",
+    "locator": "Willow Savings / Application channel [1]",
+    "definition": {
+      "kind": "channel",
+      "effective_date": null,
+      "value": {
+        "unit": "channel",
+        "text": "online"
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "willow savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/willow/terms",
+    "locator": "Willow Savings / Benefits [1]",
+    "definition": {
+      "kind": "benefit",
+      "effective_date": null,
+      "value": {
+        "unit": "text",
+        "text": "digital statements"
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "willow savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/willow/terms",
+    "locator": "Willow Savings / Annual interest [1]",
+    "definition": {
+      "kind": "interest",
+      "effective_date": null,
+      "value": {
+        "unit": "percent_per_year",
+        "amount": "2.25"
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "ash savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/ash/terms",
+    "locator": "Ash Savings / First notice [1]",
+    "definition": {
+      "kind": "balance",
+      "value": {
+        "unit": "INR",
+        "amount": "750"
+      }
+    },
+    "extraction": "synthetic-candidate"
+  },
+  {
+    "product": "ash savings",
+    "category": "savings",
+    "source_url": "https://banking.example.invalid/products/ash/terms",
+    "locator": "Ash Savings / Second notice [1]",
+    "definition": {
+      "kind": "balance",
+      "value": {
+        "unit": "INR",
+        "amount": "950"
+      }
+    },
+    "extraction": "synthetic-candidate"
+  }
+]

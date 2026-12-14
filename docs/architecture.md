@@ -68,6 +68,12 @@ An explicit inventory manifest drives a bounded sitemap discovery and fetch pipe
 
 The G1 baseline ranks PostgreSQL keyword evidence across documents. Conservative lexical and scope gates determine when exact excerpts can be cited. With approved model access, the selected embedding adapter caches vectors by immutable chunk, model and dimension, and RRF combines keyword and similarity rankings. The generation adapter receives bounded approved candidate excerpts and can select their evidence IDs. The server validates the selection and renders the persisted excerpts. Compile's rule extraction, full Verify claim validation, and Evolve's review and revocation workflow retain their planned gates.
 
+## G2 compiler, graph and verification
+
+The compiler receives typed candidates from a fixture or a structured-extraction adapter boundary. It retrieves the exact versioned excerpt from PostgreSQL and parses the complete supported sentence pattern independently. That interpretation must agree with the proposed amounts, units, dates, scope, conjunctions and exceptions. Divergent overlapping definitions are blocked. New candidates remain pending until a local reviewer consciously records a decision. The synthetic review file pins the release and selected immutable candidate IDs.
+
+The G2 router uses verified excerpts for general requests, bounded graph expansion for product discovery and comparison, and approved rules for assessments or a supported fee formula. It pins the local release and serializes review changes while constructing a response. The verifier re-reads the approved definition and its evidence, checks scope and value, and recomputes any execution trace before emitting a computed claim. Three-valued evaluation carries only material missing inputs into clarification. Graph evidence limits apply per product and each request has a fixed product cap. Retrieved text remains data. The current system runs the synthetic profile only.
+
 ## G0 security boundary
 
 Local app ports bind to loopback. The API caps the body at 8 KiB and query text at 500 characters. It accepts explicit local CORS origins, rejects common sensitive patterns, uses fixed parameterised database queries and bounded result counts, and logs request metadata with generated request IDs. The UI renders source content as React text and displays synthetic URLs as text. Request IDs and opaque session UUIDs convey no stored conversational state. The fixture pipeline does not execute instructions inside documents.

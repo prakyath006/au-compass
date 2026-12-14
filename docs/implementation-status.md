@@ -18,4 +18,8 @@ Authorised content ingestion, provider integration, compiled rules, hybrid searc
 
 ## G1 locally verified and externally blocked
 
-The synthetic path uses sitemap discovery, scoped crawling, structural extraction, immutable versioned evidence and PostgreSQL keyword retrieval. Similarity storage and fusion are exercised locally with integration-only vectors. The approved corpus, provider canary, semantic-quality comparison and live evidence remain blocked pending organiser authorisation. See the [G1 report](../evaluation/reports/g1/REPORT.md) for execution details. G2 rule compilation has not started.
+The synthetic path uses sitemap discovery, scoped crawling, structural extraction, immutable versioned evidence and PostgreSQL keyword retrieval. Similarity storage and fusion are exercised locally with integration-only vectors. The approved corpus, provider canary, semantic-quality comparison and live evidence remain blocked pending organiser authorisation. See the [G1 report](../evaluation/reports/g1/REPORT.md) for execution details.
+
+## G2 locally verified and externally blocked
+
+The synthetic Compose profile compiles candidates, applies explicit fixture reviews, traverses a bounded PostgreSQL graph, evaluates approved rules and verifies claims against the active release. It returns documented eligibility conditions, decimal fees, product comparisons and applicable clarification. Live structured extraction and authorised banking accuracy remain blocked. See the [G2 report](../evaluation/reports/g2/REPORT.md). Evolve's full release workflow and G3 work have not started.
