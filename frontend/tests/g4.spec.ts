@@ -8,7 +8,11 @@ test('release UI serves persisted citations and limits monitoring to read-only o
   await page.getByLabel(/ask about a fictional banking product/i).fill('What is the monthly minimum balance for Maple Savings?')
   await page.getByRole('button', { name: 'Ask Compass' }).click()
   await expect(page.getByRole('heading', { name: 'Answer', exact: true })).toBeVisible()
-  await expect(page.getByRole('blockquote').filter({ hasText: 'Monthly minimum balance is INR 1200.' }).first()).toBeVisible()
+  await expect(page.locator('.answer-claims p').first()).toContainText('Monthly minimum balance is INR 1200.')
+  await expect(page.locator('.answer-claims')).toContainText('Salary customers are exempt.')
+  const quote = page.locator('blockquote').filter({ hasText: 'Monthly minimum balance is INR 1200.' }).first()
+  if (!await quote.isVisible()) await quote.locator('..').locator('summary').click()
+  await expect(quote).toBeVisible()
 
   await page.goto('/?admin=1')
   await page.getByLabel('Administrator token').fill(token)

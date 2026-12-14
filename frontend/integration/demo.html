@@ -3,13 +3,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>AU Compass integration example</title>
+  <title>Banking Services · AU Compass integration demo</title>
+  <link rel="stylesheet" href="demo.css">
 </head>
 <body>
+  <header><div class="wrap"><a href="#top" class="wordmark">Banking Services <small>Integration demo</small></a><nav aria-label="Main navigation"><a href="#explore">Products</a><a href="#help">Help</a></nav></div></header>
   <main>
-    <h1>Example host site</h1>
-    <p>The AU Compass widget runs in a separate origin and frame.</p>
-    <details><summary>Host page interaction</summary><p>The host page remains usable when the widget opens.</p></details>
+    <section class="hero" id="top"><div class="wrap">
+      <div class="hero-copy"><p class="demo-label">Example host site · Unofficial hackathon demonstration</p><h1>Everyday banking, explained.</h1><p>Explore accounts, savings and deposit topics. Open AU Compass for questions about sample banking products.</p><a class="action" href="#explore">Explore banking topics <span aria-hidden="true">↓</span></a></div>
+      <aside class="hero-note"><strong>Need help choosing?</strong><p>Use the AU Compass launcher to compare fictional products, review eligibility, and find the evidence behind an answer.</p></aside>
+    </div></section>
+    <section id="explore" class="wrap topics"><h2>Explore everyday banking</h2><div class="topic-grid">
+      <article><h3>Accounts</h3><p>Compare account features and published requirements.</p></article>
+      <article><h3>Savings and deposits</h3><p>Find out which balances or deposits a product requires.</p></article>
+      <article><h3>Support</h3><p>Understand statements, eligibility and product terms.</p></article>
+    </div></section>
+    <section id="help" class="wrap help"><h2>Help centre</h2><details><summary>Host page interaction</summary><p>The host page remains usable when the widget opens.</p></details></section>
   </main>
   <script defer src="http://127.0.0.1:55176/widget/v1.js" data-app="http://127.0.0.1:55176/"></script>
 </body>
