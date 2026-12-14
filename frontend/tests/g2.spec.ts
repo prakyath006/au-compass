@@ -18,4 +18,11 @@ test('renders approved reasoning evidence, clarification and abstention from the
   await ask.click()
   await expect(page.getByRole('heading', { name: 'Insufficient evidence' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Source evidence' })).toHaveCount(0)
+
+  await input.fill('Calculate the monthly fee for Juniper Savings, urban branch, online application, standard customer, monthly balance of INR 0')
+  await ask.click()
+  const calculation = page.locator('.rule-card').filter({ hasText: 'Fee calculation' })
+  await expect(calculation.getByText('INR 80.00', { exact: true })).toBeVisible()
+  await calculation.getByText('Conditions evaluated').click()
+  await expect(calculation.getByText(/monthly balance: 0/)).toBeVisible()
 })

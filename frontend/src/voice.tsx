@@ -81,11 +81,11 @@ export function VoiceInput({ api, language, onTranscript }: { api: string; langu
     }
   }
 
-  return <div className="mt-3 text-sm">
-    <button type="button" disabled={pending} className="rounded border border-slate-300 px-3 py-2" onClick={recording ? stop : start}>
+  return <div className="voice-control">
+    <button type="button" disabled={pending} className="secondary-button" onClick={recording ? stop : start}>
       {recording ? copy[1] : copy[0]}
     </button>
-    {audio && <button type="button" disabled={pending} onClick={transcribe} className="ml-2 rounded border px-3 py-2">{copy[2]}</button>}
-    {message && <p className="mt-2" aria-live="polite">{message}</p>}
+    {audio && <button type="button" disabled={pending} onClick={transcribe} className="secondary-button">{copy[2]}</button>}
+    {message && <p aria-live="polite">{message}</p>}
   </div>
 }

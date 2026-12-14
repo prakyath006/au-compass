@@ -79,11 +79,14 @@ test('cross-origin host widget queries the API and keeps host controls usable', 
   await page.setViewportSize({ width: 375, height: 700 })
   await page.getByRole('button', { name: 'Open AU Compass' }).press('Enter')
   await expect(page.locator('iframe[title="AU Compass conversational widget"]')).toBeInViewport({ ratio: 1 })
+  await frame.getByLabel(/ask about a fictional/i).press('Escape')
+  await expect(page.locator('iframe[title="AU Compass conversational widget"]')).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Open AU Compass' })).toBeFocused()
   const refused = new URL(host)
   refused.hostname = 'localhost'
   await page.goto(refused.href)
   const blocked = page.waitForEvent('console', { predicate: message => message.text().includes('frame-ancestors') })
   await page.getByRole('button', { name: 'Open AU Compass' }).click()
   await blocked
-  await expect(page.getByText('Example host site')).toBeVisible()
+  await expect(page.getByText(/Example host site/)).toBeVisible()
 })

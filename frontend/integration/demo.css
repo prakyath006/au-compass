@@ -1,0 +1,30 @@
+:root { font: 16px/1.55 system-ui, sans-serif; color: #192d39; background: #f5f6f2; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+.wrap { width: min(1136px, 100% - 32px); margin-inline: auto; }
+header { background: white; border-bottom: 1px solid #d4ded9; }
+header .wrap, nav { display: flex; align-items: center; gap: 16px; }
+header .wrap { min-height: 69px; justify-content: space-between; }
+header a { color: #193c40; text-decoration: none; }
+.wordmark { font-weight: 750; display: flex; gap: 9px; align-items: center; }
+.wordmark span { display: grid; place-items: center; width: 34px; height: 34px; color: white; background: #315956; border-radius: 7px; }
+nav a { padding-block: 9px; font-size: .9rem; }
+nav a:hover { text-decoration: underline; }
+.hero { background: #e2ede6; border-bottom: 1px solid #cbdacf; }
+.hero > .wrap { display: grid; grid-template-columns: 1.4fr 1fr; align-items: center; gap: 34px; padding-block: clamp(28px, 6vw, 72px); }
+.demo-label { font-size: .82rem; font-weight: 750; color: #345c54; }
+h1 { font-size: clamp(2rem, 4.6vw, 3.6rem); line-height: 1.08; letter-spacing: -.04em; margin: 9px 0 14px; max-width: 15ch; }
+.hero-copy > p { max-width: 44ch; }
+.action { display: inline-block; text-decoration: none; color: white; background: #244d49; border-radius: 8px; padding: 10px 13px; font-size: .9rem; font-weight: 660; }
+.hero-note { background: #f5faf6; border: 1px solid #b9cfc1; border-radius: 12px; padding: 18px; }
+.hero-note p { margin: 6px 0 0; }
+.topics, .help { padding-top: 18px; }
+.topic-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.topic-grid article, details { background: white; border: 1px solid #d6ded9; border-radius: 9px; padding: 13px; }
+h2 { font-size: 1.18rem; }
+h3 { margin: 0; font-size: 1rem; }
+article p { margin: 6px 0 0; font-size: .88rem; }
+.help { padding-bottom: 100px; }
+summary { cursor: pointer; }
+:focus-visible { outline: 2px solid #365f5a; outline-offset: 3px; }
+@media (max-width: 660px) { .hero > .wrap, .topic-grid { grid-template-columns: 1fr; gap: 10px; } .hero-note { margin-top: 4px; } }
