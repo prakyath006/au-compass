@@ -2,7 +2,7 @@
 
 The live synthetic workflow completed from compilation through a verified cited answer. All **10 authorized attempts** returned HTTP 200 with zero retries and an estimated total of **$0.00132636**. Spending reconciliation in Package B/C remains incomplete.
 
-The focused checkpoint corrected attribution and verified that all ten saved usage records reconcile in an **offline SDK replay**. Three captured live index vectors also passed independent vector-only checks. The historical live query vector remains unavailable. This checkpoint made no additional paid requests.
+The focused checkpoint corrected attribution and verified that all ten saved usage records reconcile in an **offline SDK replay**. The final retrieval verification made **one separately approved embedding request** for the same natural-language query. Python and PostgreSQL agreed on the complete vector-only ranking, with the expected evidence first. The new request cost an estimated **$0.00000020**, bringing the combined estimate to **$0.00132656**.
 
 The test uses fictional Blue Orchard terms under `g4b-synthetic.example.invalid`, loaded with in-process fixture transport. The published baseline was `5130173184df13bd7e333cc930b3a84cd9629e7b` on `feature/g4b-openai-integration`. All API calls went directly to `https://api.openai.com/v1` using OpenAI Python SDK 2.54.0.
 
@@ -73,9 +73,21 @@ The three retained `openai:text-embedding-3-small` index vectors were replayed a
 | Evidence 2, eligibility | 2, 1, 3 |
 | Evidence 3, paper statements | 3, 1, 2 |
 
-These are rankings for captured vectors reused as exact-source probes. The original natural-language query's hybrid answer and source are recorded above. Its independent vector-only rank requires the original query vector, which was lost after the first runner exited.
+These rankings use captured index vectors as exact-source probes. The original natural-language query's hybrid answer and source are recorded above. Its historical query vector remains unavailable.
 
-If that final historical gap needs a fresh measurement, the minimal plan is **one** `text-embedding-3-small` request for the exact synthetic query used by the application, with 1,536 dimensions and a preflight cap of 128 input tokens. At $0.02 per million tokens, the upper-bound estimate is **$0.00000256**. Use the official OpenAI endpoint, zero retries or fallbacks, a 10-second SDK timeout and a 20-second wall-clock deadline. Retain the SDK-decoded vector in the ignored workspace and compare it with the three existing index vectors without any more provider requests. This attempt requires separate approval. [Embedding pricing](https://developers.openai.com/api/docs/models/text-embedding-3-small)
+### New verification of the original natural-language query
+
+The final run embedded “Tell me about paper statements for Blue Orchard.” after applying the application's original normalization. It reused the same active synthetic release and three indexed vectors. The SDK decoded the **new** query vector into 1,536 numeric values, which were retained in the ignored workspace. This measurement uses a fresh response from the approved model. The original canary vector was lost.
+
+| Evidence | Python cosine distance | PostgreSQL `<=>` cosine distance | Rank in both |
+| --- | ---: | ---: | ---: |
+| 3, paper statements | 0.283495916 | 0.283495900 | 1 |
+| 2, eligibility | 0.645734889 | 0.645734799 | 2 |
+| 1, monthly fee | 0.659689941 | 0.659689938 | 3 |
+
+The maximum difference between the independently calculated distances was **9.02 × 10⁻⁸**. The application's vector-only helper returned the same order, and the existing citation verifier matched evidence 3 to the active release. This covers one natural-language question and three synthetic chunks.
+
+OpenAI returned HTTP 200 in **2,156 ms** and reported **10 embedding input tokens**. The one-attempt guard allowed only the official endpoint, with zero retries or fallbacks, a 10-second SDK timeout, and a 20-second wall-clock request deadline. The 128-token preflight ceiling was **$0.00000256** at the published Standard rate, within the separately approved **$0.00001** limit. Package B/C recorded exactly one successful `canary` / `embedding` request under `text-embedding-3-small`, 10 tokens, a **$0.00000020** estimate, and zero failures, retries, or unpriced calls. The event and cumulative totals matched. [Embedding pricing](https://developers.openai.com/api/docs/models/text-embedding-3-small)
 
 ## Recommended configuration and reproduction
 
@@ -92,7 +104,8 @@ try {
     & '../../../backend/.venv/Scripts/python.exe' -c "import runpy; runpy.run_path('../evaluation/private/openai_canary.py', run_name='__main__')" usage
     & '../../../backend/.venv/Scripts/python.exe' -c "import runpy; runpy.run_path('../evaluation/private/openai_canary.py', run_name='__main__')" postcheck
     & '../../../backend/.venv/Scripts/python.exe' -c "import runpy; runpy.run_path('../evaluation/private/checkpoint_replay.py', run_name='__main__')"
+    & '../../../backend/.venv/Scripts/python.exe' -c "import runpy; runpy.run_path('../evaluation/private/final_query_verification.py', run_name='__main__')" verify
 } finally { Pop-Location }
 ```
 
-The credential file remains ignored, and provider calls and speech remain disabled in the saved configuration. No merge, push, AU Bank crawl, or AWS provisioning was performed. An authorized AU Bank crawl scope, content handling approval, and an authorized AWS sandbox remain separate dependencies.
+The credential and captured vector remain ignored, and provider calls and speech remain disabled in the saved configuration. The published change set covers the focused telemetry corrections, their tests, and this report. An authorized AU Bank crawl scope, content handling approval, and an authorized AWS sandbox remain separate dependencies.
