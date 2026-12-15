@@ -114,4 +114,4 @@ def answer_g1(engine, settings, question, language):
         return release, citations
     finally:
         if provider:
-            provider.log_usage()
+            provider.log_usage(engine=engine)

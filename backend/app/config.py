@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     cost_input_per_million_usd: Decimal | None = Field(default=None, ge=0)
     cost_output_per_million_usd: Decimal | None = Field(default=None, ge=0)
     cost_embedding_per_million_usd: Decimal | None = Field(default=None, ge=0)
+    cost_speech_per_minute_usd: Decimal | None = Field(default=None, ge=0)
     embedding_dimensions: int = 0
     provider_timeout: float = 10
     provider_retries: int = 1

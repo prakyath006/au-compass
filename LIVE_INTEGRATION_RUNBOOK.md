@@ -194,7 +194,7 @@ if not ok:
 if ($LASTEXITCODE -ne 0) { throw 'Stop and confirm endpoint capability, quota, and configuration.' }
 ```
 
-For speech, get separate approval for the exact transcription model, test audio, retention, and budget. Set `COMPASS_SPEECH_MODEL` and `COMPASS_ALLOW_SPEECH_CALLS=true` in the private runtime file only for the canary. Use a small, consented or generated WAV containing an inert phrase with no personal data. Confirm the expected transcript locally. Disable speech again unless authorised to leave it enabled. Speech request counts are separate from text cost estimates. [Transcription API](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create) · [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data)
+For speech, get separate approval for the exact transcription model, test audio, retention, and budget. Set `COMPASS_SPEECH_MODEL` and `COMPASS_ALLOW_SPEECH_CALLS=true` in the private runtime file only for the canary. For a duration-priced speech model, set `COMPASS_COST_SPEECH_PER_MINUTE_USD` to its approved rate. Use a small, consented or generated WAV containing an inert phrase with no personal data. Confirm the expected transcript locally. Disable speech again unless authorised to leave it enabled. Usage reports distinguish provider-reported audio duration, missing usage, and unpriced calls. [Transcription API](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create) · [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data)
 
 ```powershell
 docker compose @dc up -d --wait backend frontend

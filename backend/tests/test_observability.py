@@ -1,19 +1,24 @@
+import asyncio
 import json
 import logging
 from decimal import Decimal
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
+from openai import OpenAI
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
 from app.config import Settings
 from app.db import database_engine
 from app.main import QUERY_PATH, create_app
-from app.model_adapters import ModelAdapter
+from app.model_adapters import ModelAdapter, ProviderUnavailable
 from app.observability import (
     TelemetryCollector,
+    _insert_model_usage_events,
     corpus_operations_health,
     evaluate_alerts,
     model_usage_summary,
@@ -254,6 +259,107 @@ def test_model_usage_accounting_separates_operations_and_usage_sources():
         assert cust["input_tokens"] == 1000 and cust["output_tokens"] == 500
         assert Decimal(cust["estimated_cost_usd"]) == Decimal("0.002000")
         assert ("initial_ingestion", "unavailable") in by_op
+    finally:
+        engine.dispose()
+
+
+def test_openai_sdk_usage_records_call_types_and_preserves_partial_spend(caplog):
+    credential = "fixture-credential-marker"
+    private_input = "fixture-private-input-marker"
+    settings = Settings(
+        retrieval_profile="g4-approved",
+        provider_mode="live",
+        allow_provider_calls=True,
+        allow_speech_calls=True,
+        provider="openai",
+        embedding_model="text-embedding-3-small",
+        embedding_dimensions=1536,
+        generation_model="gpt-6-luna",
+        speech_model="gpt-transcribe",
+        openai_api_key=credential,
+        provider_retries=0,
+        cost_input_per_million_usd=Decimal("0.10"),
+        cost_output_per_million_usd=Decimal("0.50"),
+        cost_embedding_per_million_usd=Decimal("0.02"),
+        cost_speech_per_minute_usd=Decimal("0.0045"),
+    )
+    responses = iter([
+        ("plain", {"input_tokens": 1214, "output_tokens": 271}),
+        ("plain", {"input_tokens": 72, "output_tokens": 63}),
+        ('{"evidence_ids":["3"]}', {"input_tokens": 139, "output_tokens": 34}),
+        ("plain", None),
+    ])
+    speech_usage = iter([
+        {"type": "duration", "seconds": 6},
+        {"type": "duration", "seconds": 6},
+        {"type": "tokens", "input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
+    ])
+
+    def reply(request):
+        if request.url.path == "/v1/responses":
+            value, usage = next(responses)
+            return httpx.Response(200, json={
+                "output": [{
+                    "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": value}],
+                }],
+                "usage": usage,
+            })
+        if request.url.path == "/v1/audio/transcriptions":
+            return httpx.Response(200, json={"text": "Synthetic", "usage": next(speech_usage)})
+        assert request.url.path == "/v1/embeddings"
+        return httpx.Response(503, json={"error": {"message": private_input}})
+
+    engine = database_engine(Settings())
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM model_usage_events WHERE corpus='approved'"))
+            conn.execute(text("DELETE FROM model_usage_totals WHERE corpus='approved'"))
+        collector = TelemetryCollector(engine, "approved")
+        with OpenAI(api_key=credential, max_retries=0,
+                    http_client=httpx.Client(transport=httpx.MockTransport(reply))) as sdk:
+            with patch("app.model_adapters.OpenAI", return_value=sdk), caplog.at_level(logging.INFO):
+                model = ModelAdapter(settings)
+                model.complete("Extract", {"source": private_input})
+                model.interpret(private_input, "hi")
+                assert model.select_evidence(private_input, [{"id": "3", "excerpt": private_input}]) == ["3"]
+                with pytest.raises(ProviderUnavailable, match="embedding provider request failed"):
+                    model.embed([private_input])
+                model.complete("Extract", {"source": private_input})
+                model.log_usage(telemetry=collector, operation_type="canary")
+                model.log_usage(telemetry=collector, operation_type="canary")
+                for _ in range(3):
+                    transcript = asyncio.run(model.transcribe(b"synthetic-audio", media_type="audio/wav"))
+                    assert transcript == "Synthetic"
+                model.log_usage(telemetry=collector, operation_type="voice_transcription")
+                assert model.estimated_text_cost() is None
+        pending = list(collector._usage_events)
+        assert collector.flush()
+        with engine.begin() as conn:
+            _insert_model_usage_events(conn, pending)
+            summary = model_usage_summary(conn, "approved", settings)
+            rows = conn.execute(text(
+                "SELECT row_to_json(e)::text FROM model_usage_events e WHERE corpus='approved'"
+            ))
+            persisted = "\n".join(rows.scalars())
+        assert credential not in caplog.text + persisted
+        assert private_input not in caplog.text + persisted
+        by_type = {(row["call_type"], row["usage_source"]): row for row in summary["by_operation"]}
+        assert sum(row["calls_ok"] + row["calls_failed"] for row in by_type.values()) == 8
+        assert by_type["interpretation", "provider_reported"]["input_tokens"] == 72
+        assert by_type["evidence_selection", "provider_reported"]["output_tokens"] == 34
+        assert by_type["generation", "provider_reported"]["operation_type"] == "canary"
+        failed = by_type["embedding", "unavailable"]
+        assert failed["model_id"] == "text-embedding-3-small" and failed["calls_failed"] == 1
+        speech = by_type["transcription", "provider_reported"]
+        assert speech["model_id"] == "gpt-transcribe"
+        assert speech["calls_ok"] == 3 and speech["audio_duration_ms"] == 12_000
+        assert speech["input_tokens"] == 10 and speech["output_tokens"] == 2
+        assert Decimal(speech["estimated_cost_usd"]) == Decimal("0.0009")
+        assert Decimal(summary["estimated_provider_cost_usd"]) == Decimal("0.0012265")
+        assert summary["spending_completeness"] == {
+            "complete": False, "dropped_usage_events": 0, "unavailable_usage_calls": 2,
+            "unpriced_provider_groups": 1, "unpriced_provider_calls": 1,
+        }
     finally:
         engine.dispose()
 

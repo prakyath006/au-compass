@@ -404,6 +404,7 @@ def answer_g2(
     corpus="local",
     provider_override=None,
     embedding=None,
+    usage_operation="customer_interaction",
 ):
     release = corpus_release(connection, corpus)
     if not release or language not in {"en", "auto"}:
@@ -438,7 +439,7 @@ def answer_g2(
             return release, ans
         finally:
             if provider and provider_override is None:
-                provider.log_usage()
+                provider.log_usage(engine=connection.engine, corpus=corpus, operation_type=usage_operation)
     if re.search(_OUT_OF_SCOPE_PAT, lowered):
         return release, abstain("unsupported_banking_domain")
     if intent == "fee" and not re.search(r"\bmonthly (?:service )?(?:fee|charge)\b", lowered):

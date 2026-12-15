@@ -1,3 +1,5 @@
+import json
+import logging
 import os
 import socket
 from collections import defaultdict
@@ -11,7 +13,13 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
+
 from app.config import Settings
+
+logger = logging.getLogger("uvicorn.error.compass.telemetry")
+_USAGE_OPERATIONS = {
+    "initial_ingestion", "incremental_refresh", "customer_interaction", "voice_transcription", "canary",
+}
 
 _NUMERIC_FIELDS = (
     "requests_total",
@@ -174,12 +182,12 @@ class TelemetryCollector:
     def record_usage(self, **event: object) -> None:
         if int(event.get("calls_ok") or 0) == 0 and int(event.get("calls_failed") or 0) == 0:
             return
-        row = dict(event)
-        cost = row.get("estimated_cost_usd")
-        row["estimated_cost_usd"] = Decimal(str(cost)) if cost is not None else None
         with self._lock:
-            if len(self._usage_events) < _MAX_BUFFERED_USAGE_EVENTS:
-                self._usage_events.append(row)
+            if (
+                event.get("operation_type") in _USAGE_OPERATIONS
+                and len(self._usage_events) < _MAX_BUFFERED_USAGE_EVENTS
+            ):
+                self._usage_events.append(event | {"usage_event_id": uuid4().hex})
             else:
                 self._dropped_usage_events += 1
 
@@ -339,36 +347,46 @@ def cleanup_observability(
 
 
 def _insert_model_usage_events(conn: Connection, rows: list[dict[str, object]]) -> None:
+    # Only newly inserted events feed the totals. A buffered flush can safely retry the same IDs.
     conn.execute(
         text("""
-        INSERT INTO model_usage_events (
-            corpus, operation_type, provider, model_id, usage_source,
-            calls_ok, calls_failed, retries,
-            input_tokens, output_tokens, embedding_tokens, speech_requests,
-            duration_ms, estimated_cost_usd, request_id
-        ) VALUES (
-            :corpus, :operation_type, :provider, :model_id, :usage_source,
-            :calls_ok, :calls_failed, :retries,
-            :input_tokens, :output_tokens, :embedding_tokens, :speech_requests,
-            :duration_ms, :estimated_cost_usd, :request_id
+        WITH incoming AS (
+            SELECT * FROM jsonb_to_recordset(CAST(:events AS jsonb)) AS row(
+                usage_event_id uuid, corpus text, operation_type text, call_type text,
+                provider text, model_id text, usage_source text, calls_ok integer, calls_failed integer,
+                retries integer, input_tokens bigint, output_tokens bigint, embedding_tokens bigint,
+                speech_requests integer, audio_duration_ms bigint, duration_ms integer,
+                unpriced_calls bigint, estimated_cost_usd numeric, request_id text
+            )
+        ), inserted AS (
+            INSERT INTO model_usage_events (
+                usage_event_id, corpus, operation_type, call_type, provider, model_id, usage_source,
+                calls_ok, calls_failed, retries, input_tokens, output_tokens, embedding_tokens,
+                speech_requests, audio_duration_ms, duration_ms, unpriced_calls, estimated_cost_usd, request_id
+            )
+            SELECT usage_event_id, corpus, operation_type, COALESCE(call_type, 'legacy'),
+                provider, model_id, usage_source, calls_ok, calls_failed, retries, input_tokens,
+                output_tokens, embedding_tokens, speech_requests, COALESCE(audio_duration_ms, 0), duration_ms,
+                COALESCE(unpriced_calls, CASE WHEN usage_source = 'provider_reported' AND estimated_cost_usd IS NULL
+                    THEN calls_ok + calls_failed ELSE 0 END),
+                estimated_cost_usd, request_id
+            FROM incoming
+            ON CONFLICT (usage_event_id) DO NOTHING
+            RETURNING *
         )
-    """),
-        rows,
-    )
-    conn.execute(
-        text("""
         INSERT INTO model_usage_totals (
-            corpus, operation_type, provider, model_id, usage_source,
-            calls_ok, calls_failed, retries,
-            input_tokens, output_tokens, embedding_tokens, speech_requests,
-            duration_ms, estimated_cost_usd, updated_at
-        ) VALUES (
-            :corpus, :operation_type, :provider, :model_id, :usage_source,
-            :calls_ok, :calls_failed, :retries,
-            :input_tokens, :output_tokens, :embedding_tokens, :speech_requests,
-            :duration_ms, :estimated_cost_usd, now()
+            corpus, operation_type, call_type, provider, model_id, usage_source,
+            calls_ok, calls_failed, retries, input_tokens, output_tokens, embedding_tokens,
+            speech_requests, audio_duration_ms, duration_ms, unpriced_calls, estimated_cost_usd
         )
-        ON CONFLICT (corpus, operation_type, provider, model_id, usage_source) DO UPDATE SET
+        SELECT corpus, operation_type, call_type, provider, model_id, usage_source,
+            SUM(calls_ok), SUM(calls_failed), SUM(retries), SUM(input_tokens), SUM(output_tokens),
+            SUM(embedding_tokens), SUM(speech_requests), SUM(audio_duration_ms), SUM(duration_ms),
+            SUM(unpriced_calls), SUM(estimated_cost_usd)
+        FROM inserted
+        GROUP BY corpus, operation_type, call_type, provider, model_id, usage_source
+        ORDER BY corpus, operation_type, call_type, provider, model_id, usage_source
+        ON CONFLICT (corpus, operation_type, call_type, provider, model_id, usage_source) DO UPDATE SET
             calls_ok = model_usage_totals.calls_ok + excluded.calls_ok,
             calls_failed = model_usage_totals.calls_failed + excluded.calls_failed,
             retries = model_usage_totals.retries + excluded.retries,
@@ -376,14 +394,16 @@ def _insert_model_usage_events(conn: Connection, rows: list[dict[str, object]]) 
             output_tokens = model_usage_totals.output_tokens + excluded.output_tokens,
             embedding_tokens = model_usage_totals.embedding_tokens + excluded.embedding_tokens,
             speech_requests = model_usage_totals.speech_requests + excluded.speech_requests,
+            audio_duration_ms = model_usage_totals.audio_duration_ms + excluded.audio_duration_ms,
             duration_ms = model_usage_totals.duration_ms + excluded.duration_ms,
+            unpriced_calls = model_usage_totals.unpriced_calls + excluded.unpriced_calls,
             estimated_cost_usd = CASE
                 WHEN model_usage_totals.estimated_cost_usd IS NULL AND excluded.estimated_cost_usd IS NULL THEN NULL
                 ELSE COALESCE(model_usage_totals.estimated_cost_usd, 0) + COALESCE(excluded.estimated_cost_usd, 0)
             END,
             updated_at = now()
-    """),
-        rows,
+        """),
+        {"events": json.dumps(rows, default=str)},
     )
 
 
@@ -405,37 +425,45 @@ def record_model_usage(
     duration_ms: int,
     estimated_cost_usd: str | Decimal | None,
     request_id: str | None = None,
-) -> None:
+    call_type: str = "legacy",
+    audio_duration_ms: int = 0,
+    unpriced_calls: int | None = None,
+) -> bool:
     if calls_ok == 0 and calls_failed == 0:
-        return
+        return True
+    if operation_type not in _USAGE_OPERATIONS:
+        logger.warning("Provider usage incomplete: unsupported operation type")
+        return False
     try:
         with engine.begin() as conn:
             _insert_model_usage_events(
                 conn,
-                [
-                    {
-                        "corpus": corpus,
-                        "operation_type": operation_type,
-                        "provider": provider,
-                        "model_id": model_id,
-                        "usage_source": usage_source,
-                        "calls_ok": calls_ok,
-                        "calls_failed": calls_failed,
-                        "retries": retries,
-                        "input_tokens": input_tokens,
-                        "output_tokens": output_tokens,
-                        "embedding_tokens": embedding_tokens,
-                        "speech_requests": speech_requests,
-                        "duration_ms": duration_ms,
-                        "estimated_cost_usd": Decimal(str(estimated_cost_usd))
-                        if estimated_cost_usd is not None
-                        else None,
-                        "request_id": request_id,
-                    }
-                ],
+                [{
+                    "usage_event_id": uuid4().hex,
+                    "corpus": corpus,
+                    "operation_type": operation_type,
+                    "call_type": call_type,
+                    "provider": provider,
+                    "model_id": model_id,
+                    "usage_source": usage_source,
+                    "calls_ok": calls_ok,
+                    "calls_failed": calls_failed,
+                    "retries": retries,
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "embedding_tokens": embedding_tokens,
+                    "speech_requests": speech_requests,
+                    "audio_duration_ms": audio_duration_ms,
+                    "duration_ms": duration_ms,
+                    "unpriced_calls": unpriced_calls,
+                    "estimated_cost_usd": estimated_cost_usd,
+                    "request_id": request_id,
+                }],
             )
+        return True
     except SQLAlchemyError:
-        pass
+        logger.warning("Provider usage incomplete: database recording failed")
+        return False
 
 
 def telemetry_window(conn: Connection, corpus: str, minutes: int = 15) -> dict:
@@ -551,6 +579,7 @@ def model_usage_summary(
             text("""
             SELECT
                 operation_type,
+                call_type,
                 provider,
                 model_id,
                 usage_source,
@@ -561,12 +590,14 @@ def model_usage_summary(
                 COALESCE(SUM(output_tokens), 0) AS output_tokens,
                 COALESCE(SUM(embedding_tokens), 0) AS embedding_tokens,
                 COALESCE(SUM(speech_requests), 0) AS speech_requests,
+                COALESCE(SUM(audio_duration_ms), 0) AS audio_duration_ms,
+                COALESCE(SUM(unpriced_calls), 0) AS unpriced_calls,
                 COALESCE(SUM(duration_ms), 0) AS duration_ms,
                 SUM(estimated_cost_usd) AS estimated_cost_usd
             FROM model_usage_totals
             WHERE corpus = :corpus
-            GROUP BY operation_type, provider, model_id, usage_source
-            ORDER BY operation_type, provider, model_id
+            GROUP BY operation_type, call_type, provider, model_id, usage_source
+            ORDER BY operation_type, call_type, provider, model_id, usage_source
         """),
             {"corpus": corpus},
         )
@@ -576,6 +607,7 @@ def model_usage_summary(
     by_operation = [
         {
             "operation_type": r["operation_type"],
+            "call_type": r["call_type"],
             "provider": r["provider"],
             "model_id": r["model_id"],
             "usage_source": r["usage_source"],
@@ -586,6 +618,8 @@ def model_usage_summary(
             "output_tokens": int(r["output_tokens"]),
             "embedding_tokens": int(r["embedding_tokens"]),
             "speech_requests": int(r["speech_requests"]),
+            "audio_duration_ms": int(r["audio_duration_ms"]),
+            "unpriced_calls": int(r["unpriced_calls"]),
             "duration_ms": int(r["duration_ms"]),
             "estimated_cost_usd": str(r["estimated_cost_usd"])
             if r["estimated_cost_usd"] is not None
@@ -605,11 +639,8 @@ def model_usage_summary(
         for r in rows
         if r["usage_source"] == "unavailable"
     )
-    unpriced_provider_groups = sum(
-        1
-        for r in rows
-        if r["usage_source"] == "provider_reported" and r["estimated_cost_usd"] is None
-    )
+    unpriced_provider_groups = sum(1 for r in rows if r["unpriced_calls"])
+    unpriced_provider_calls = sum(int(r["unpriced_calls"]) for r in rows)
     return {
         "by_operation": by_operation,
         "estimated_provider_cost_usd": str(provider_reported_cost) if has_priced_provider_events else None,
@@ -621,6 +652,7 @@ def model_usage_summary(
             "dropped_usage_events": dropped_usage_events,
             "unavailable_usage_calls": unavailable_calls,
             "unpriced_provider_groups": unpriced_provider_groups,
+            "unpriced_provider_calls": unpriced_provider_calls,
         },
     }
 

@@ -47,7 +47,13 @@ def evaluate(connection, settings, cases, model=None):
             call_started = perf_counter()
             if approach == "compass":
                 pinned, response = answer_g2(
-                    connection, case.question, "en", settings, provided=case.assessment, corpus=corpus
+                    connection,
+                    case.question,
+                    "en",
+                    settings,
+                    provided=case.assessment,
+                    corpus=corpus,
+                    usage_operation="canary",
                 )
                 if pinned != active:
                     raise RuntimeError("Active release changed during comparison")
@@ -143,6 +149,10 @@ def main():
                 )
             )
     finally:
+        if model:
+            model.log_usage(
+                engine=engine, corpus=settings.retrieval_profile.split("-", 1)[1], operation_type="canary",
+            )
         engine.dispose()
 
 

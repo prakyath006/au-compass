@@ -3,7 +3,6 @@ import json
 import re
 import subprocess
 from collections import Counter, defaultdict
-from dataclasses import asdict
 from datetime import UTC, datetime
 from decimal import Decimal
 from math import ceil
@@ -140,7 +139,7 @@ def review_metrics(rows, reviews):
                 "p95": percentile(durations, 0.95),
             },
             "provider_usage": {
-                key: sum((row.get("usage") or {}).get(key, 0) for row in batch) for key in asdict(Usage())
+                key: sum((row.get("usage") or {}).get(key, 0) for row in batch) for key in Usage().counters()
             },
             "estimated_cost_usd": rate(
                 sum(float(row["query_cost_usd"]) for row in batch if row.get("query_cost_usd") is not None),
@@ -172,7 +171,7 @@ def run_case(connection, settings, dataset, case, model, live):
     started = perf_counter()
     shared = None
     cost_before = model.estimated_text_cost() if model else None
-    usage_before = asdict(model.usage) if model else {}
+    usage_before = model.usage.counters() if model else {}
     error = None
     try:
         if model and question and language != "en" and question == original:
@@ -198,7 +197,7 @@ def run_case(connection, settings, dataset, case, model, live):
         error = "error"
     shared_ms = latency(started) if model else 0
     shared_usage = (
-        {key: value - usage_before[key] for key, value in asdict(model.usage).items()} if model else None
+        {key: value - usage_before[key] for key, value in model.usage.counters().items()} if model else None
     )
     shared_cost = model.estimated_text_cost() if model else None
     for approach in APPROACHES:
@@ -213,7 +212,7 @@ def run_case(connection, settings, dataset, case, model, live):
             }
             continue
         call_started = perf_counter()
-        before = asdict(model.usage) if model else {}
+        before = model.usage.counters() if model else {}
         prior_cost = model.estimated_text_cost() if model else None
         try:
             if not question:
@@ -288,7 +287,7 @@ def run_case(connection, settings, dataset, case, model, live):
                 for trace in response.traces
             ),
             "usage": {
-                key: value - before[key] + shared_usage[key] for key, value in asdict(model.usage).items()
+                key: value - before[key] + shared_usage[key] for key, value in model.usage.counters().items()
             }
             if model
             else None,
@@ -385,6 +384,8 @@ def main():
             print(json.dumps(row, ensure_ascii=False))
         print(json.dumps({"summary": review_metrics(rows, reviews)}))
     finally:
+        if model:
+            model.log_usage(engine=engine, corpus=dataset.corpus, operation_type="canary")
         engine.dispose()
 
 
