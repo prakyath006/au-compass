@@ -1,0 +1,22 @@
+{
+  "steps_completed": 13,
+  "baseline_inr": 2500,
+  "updated_inr": 10000,
+  "feedback_http": 201,
+  "feedback_replay_http": 409,
+  "unsupported_queries": 3,
+  "quarantined_sources": 1,
+  "pre_activation_status": "abstained",
+  "rules_approved": 6,
+  "old_evidence_ids": [
+    "11",
+    "12",
+    "13"
+  ],
+  "new_evidence_ids": [
+    "41",
+    "42",
+    "43"
+  ],
+  "obsolete_rollback_http": 409
+}

@@ -1,0 +1,58 @@
+{
+  "snapshots": 10,
+  "unique_blobs": 286,
+  "restricted_path_candidates": [],
+  "local_reference_exact_matches": [],
+  "credential_candidates": [
+    [
+      "literal_password_assignment",
+      ".env.example",
+      2
+    ],
+    [
+      "literal_password_assignment",
+      "backend/app/config.py",
+      40
+    ],
+    [
+      "literal_password_assignment",
+      "backend/app/config.py",
+      53
+    ],
+    [
+      "literal_password_assignment",
+      "backend/app/config.py",
+      58
+    ],
+    [
+      "literal_password_assignment",
+      "backend/app/config.py",
+      60
+    ],
+    [
+      "literal_password_assignment",
+      "backend/tests/test_g4.py",
+      114
+    ],
+    [
+      "literal_password_assignment",
+      "backend/tests/test_observability.py",
+      218
+    ],
+    [
+      "literal_password_assignment",
+      "backend/tests/test_observability.py",
+      221
+    ],
+    [
+      "literal_postgres_uri",
+      ".env.example",
+      4
+    ],
+    [
+      "literal_postgres_uri",
+      "backend/tests/test_db_errors.py",
+      17
+    ]
+  ]
+}

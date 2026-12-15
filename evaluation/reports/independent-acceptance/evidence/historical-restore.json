@@ -1,0 +1,15 @@
+{
+  "quarantine_confirmed_in_source_db": true,
+  "after_quarantine": {
+    "ready_http": 503,
+    "query_http": 503,
+    "query_status": "unavailable",
+    "citations": 0
+  },
+  "restored_pre_quarantine_snapshot": {
+    "ready_http": 200,
+    "query_http": 200,
+    "query_status": "answered",
+    "citations": 1
+  }
+}

@@ -3,7 +3,7 @@ import json
 import logging
 import re
 from asyncio import Semaphore
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from ipaddress import ip_address, ip_network
 from time import monotonic, perf_counter
 from typing import Annotated
@@ -28,7 +28,6 @@ from app.banking import Scope as BankingScope
 from app.config import Settings
 from app.conversation import Sessions, SharedSessions, context_question
 from app.db import database_engine
-from app.evolve import SAFETY_LOCK
 from app.g1_query import answer_g1, check_mode, ready_release
 from app.g2_query import (
     abstain,
@@ -40,10 +39,11 @@ from app.g2_query import (
     values_from_text,
 )
 from app.gaps import classify_gap, issue_feedback_token, record_feedback
-from app.knowledge import blocked_evidence
+from app.knowledge import blocked_evidence, verify_excerpt
 from app.model_adapters import ModelAdapter, ProviderTimeout, ProviderUnavailable, SimulatedTestProvider
 from app.observability import TelemetryCollector
 from app.operations import operations_router, voice_router
+from app.recovery import SAFETY_LOCK, RecoveryStore, RecoveryUnavailable, require_ready
 from app.retrieval import active_release, retrieve
 from app.security import contains_sensitive_data, sanitize
 
@@ -289,6 +289,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     engine = database_engine(settings)
     g4 = settings.retrieval_profile.startswith("g4-")
+    approved = settings.retrieval_profile.endswith("-approved")
     scoped = g4 or settings.retrieval_profile == "g3-local"
     corpus = "approved" if settings.retrieval_profile == "g4-approved" else "local"
     sessions = SharedSessions(engine, corpus) if g4 else Sessions()
@@ -382,6 +383,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if settings.retrieval_profile == "g0"
                     else ready_release(connection, settings)
                 )
+        except RecoveryUnavailable:
+            response.status_code = 503
+            return Readiness(
+                status="unavailable", mode=settings.provider_mode, database="ready", reason="recovery_fence"
+            )
         except ProviderUnavailable:
             response.status_code = 503
             return Readiness(
@@ -418,6 +424,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         def __init__(self) -> None:
             self.connection: Connection | None = None
             self.locked = False
+            self.recovery_guard = ExitStack()
 
         def acquire(self, *, lock_shared: bool = True) -> Connection:
             if self.connection is None:
@@ -428,9 +435,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     telemetry.record_db_checkout((perf_counter() - wait_started) * 1000, timed_out=True)
                     raise
                 telemetry.record_db_checkout((perf_counter() - wait_started) * 1000)
-            if lock_shared and not self.locked and scoped:
+            if lock_shared and not self.locked and (scoped or approved):
                 self.connection.execute(text("SELECT pg_advisory_lock_shared(:key)"), {"key": SAFETY_LOCK})
                 self.locked = True
+                if approved:
+                    record = self.recovery_guard.enter_context(RecoveryStore(settings.recovery_store).guard())
+                    require_ready(self.connection, record)
             return self.connection
 
         def release(self) -> None:
@@ -443,9 +453,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except SQLAlchemyError:
                 self.connection.invalidate()
             finally:
-                self.locked = False
-                self.connection.close()
-                self.connection = None
+                try:
+                    self.recovery_guard.close()
+                finally:
+                    self.locked = False
+                    self.connection.close()
+                    self.connection = None
 
     def serving_fence():
         fence = ServingFence()
@@ -588,6 +601,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
                     request.state.retrieval_ms = solution.retrieved_ms or 0.0
                     request.state.rule_ms = solution.rule_ms or 0.0
+                    if g4 and solution.status in {"answered", "partial"}:
+                        # Keep the serving lock but refresh PostgreSQL's transaction timestamp
+                        # before checking evidence that may have expired during retrieval.
+                        serving.rollback()
+                        if not _verify_final_citations(serving, active, solution):
+                            mark_gap(
+                                "citation_verification_failed",
+                                product=product,
+                                intent=fast_intent,
+                                release_id=active,
+                            )
+                            return result("abstained", abstain().answer, active, language=language)
                     sessions.remember(
                         response_session,
                         product,
@@ -950,6 +975,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 citations = [citation] if citation else []
             else:
                 release, citations = answer_g1(engine, settings, cleaned, body.language)
+                if approved and release and citations:
+                    serving = fence.acquire()
+                    if ready_release(serving, settings) != release:
+                        citations = []
+                    else:
+                        available = frozenset(int(citation.id) for citation in citations)
+                        citations = [
+                            verified for citation in citations
+                            if (verified := verify_excerpt(serving, release, citation, available)) is not None
+                        ]
+        except RecoveryUnavailable:
+            return result("unavailable", "Approved knowledge is unavailable during recovery verification.", http_status=503)
         except ProviderTimeout:
             mark_gap("provider_failure", intent=body.intent)
             return result("unavailable", "The model provider request timed out.", http_status=503)

@@ -1,5 +1,6 @@
 from decimal import Decimal
 from ipaddress import ip_network
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -21,6 +22,7 @@ class Settings(BaseSettings):
     ] = "g0"
     admin_token: SecretStr | None = None
     admin_role_tokens: dict[str, SecretStr] = Field(default_factory=dict)
+    recovery_store: Path | None = None
     allow_speech_calls: bool = False
     speech_model: str = ""
     query_requests_per_minute: int = Field(default=60, ge=1, le=300)

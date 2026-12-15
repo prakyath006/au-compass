@@ -1,0 +1,27 @@
+{
+  "mode": "fixture",
+  "release": "local-777fd39b5b976db21f03ddeb124578ac67cd9fc7d0e8dc846042182372fbe12b",
+  "workload": "mixed",
+  "bursts": [
+    {
+      "requests": 50,
+      "status": {
+        "200": 50
+      },
+      "error_codes": {},
+      "expected_answers": 50,
+      "p50_ms_all": 1470.49,
+      "p95_ms_all": 1945.08,
+      "p99_ms_all": 1953.0,
+      "p50_ms_200": 1470.49,
+      "p95_ms_200": 1945.08,
+      "p99_ms_200": 1953.0,
+      "api_p95_ms": 1841,
+      "burst_requests_per_second": 25.02,
+      "success_requests_per_second": 25.02,
+      "users": 50,
+      "stop": false
+    }
+  ],
+  "sustained": null
+}

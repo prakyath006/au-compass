@@ -1,0 +1,21 @@
+{
+  "writer": {
+    "dropped_buckets": 0,
+    "dropped_gap_buckets": 0,
+    "dropped_usage_events": 1,
+    "telemetry_incomplete": true
+  },
+  "reader": {
+    "dropped_buckets": 0,
+    "dropped_gap_buckets": 0,
+    "dropped_usage_events": 0,
+    "telemetry_incomplete": false
+  },
+  "cost_completeness": {
+    "complete": true,
+    "dropped_usage_events": 0,
+    "unavailable_usage_calls": 0,
+    "unpriced_provider_groups": 0
+  },
+  "cost_usd": "0.050000"
+}

@@ -314,16 +314,18 @@ def test_inflight_query_cannot_finalize_after_quarantine_or_release_activation()
         engine.dispose()
 
 
-def test_inflight_query_cannot_finalize_after_freshness_expiration():
+@pytest.mark.parametrize("simulated_test_provider", [True, False], ids=["model", "deterministic"])
+def test_inflight_query_cannot_finalize_after_freshness_expiration(simulated_test_provider):
     import hashlib
     from time import sleep
 
+    from app import main
     from app.content import activate_release_members
 
     settings = Settings(
         retrieval_profile="g4-local",
         provider_mode="fixture",
-        simulated_test_provider=True,
+        simulated_test_provider=simulated_test_provider,
         simulated_provider_latency_ms=0,
         db_pool_size=6,
         db_max_overflow=2,
@@ -331,13 +333,13 @@ def test_inflight_query_cannot_finalize_after_freshness_expiration():
     engine = database_engine(settings)
     try:
         # Create a clean release containing a fresh Maple Savings version plus an immutable
-        # source version whose 24h freshness window expires ~1.2s after insertion.
-        product_name = "expiring cedar"
+        # source version whose 24h freshness window expires during the delayed response.
+        product_name = "expiring cedar" if simulated_test_provider else "expiring birch"
         excerpt = "Monthly minimum balance is INR 4500."
-        locator = "Expiring Cedar / Balance"
+        locator = f"{product_name.title()} / Balance"
         snapshot = json.dumps(
             {
-                "title": "Expiring Cedar Terms",
+                "title": f"{product_name.title()} Terms",
                 "product": product_name,
                 "sections": [{"locator": locator, "excerpt": excerpt, "kind": "section"}],
             }
@@ -348,14 +350,14 @@ def test_inflight_query_cannot_finalize_after_freshness_expiration():
             src_id = conn.execute(
                 text("""
                 INSERT INTO sources(canonical_url, title, approved_scope)
-                VALUES (:url, 'Expiring Cedar Terms', 'local') RETURNING id
+                VALUES (:url, :title, 'local') RETURNING id
             """),
-                {"url": f"https://expiry.example.invalid/{uuid4().hex}"},
+                {"url": f"https://expiry.example.invalid/{uuid4().hex}", "title": f"{product_name.title()} Terms"},
             ).scalar_one()
             ver_id = conn.execute(
                 text("""
                 INSERT INTO source_versions(source_id, content_hash, parser_version, snapshot, fetched_at)
-                VALUES (:src, :digest, 'test', CAST(:snap AS jsonb), now() - INTERVAL '23 hours 59 minutes 58.8 seconds')
+                VALUES (:src, :digest, 'test', CAST(:snap AS jsonb), now() - INTERVAL '23 hours 59 minutes 57 seconds')
                 RETURNING id
             """),
                 {"src": src_id, "digest": hashlib.sha256(snapshot.encode()).hexdigest(), "snap": snapshot},
@@ -395,10 +397,24 @@ def test_inflight_query_cannot_finalize_after_freshness_expiration():
 
         def slow_select(self, query, excerpts):
             entered.set()
-            sleep(1.5)
+            sleep(3.2)
             return [excerpt_row["id"] for excerpt_row in excerpts[:3]]
 
-        with patch.object(SimulatedTestProvider, "select_evidence", slow_select):
+        answer_g2 = main.answer_g2
+
+        def slow_deterministic_answer(*args, **kwargs):
+            release, solution = answer_g2(*args, **kwargs)
+            assert solution.status == "answered" and solution.citations
+            entered.set()
+            sleep(3.2)
+            return release, solution
+
+        delayed_answer = (
+            patch.object(SimulatedTestProvider, "select_evidence", slow_select)
+            if simulated_test_provider
+            else patch.object(main, "answer_g2", slow_deterministic_answer)
+        )
+        with delayed_answer:
             app = create_app(settings)
             with TestClient(app) as client:
                 response = client.post(
@@ -410,5 +426,11 @@ def test_inflight_query_cannot_finalize_after_freshness_expiration():
         body = response.json()
         assert body["status"] == "abstained"
         assert body["citations"] == []
+        assert body["answer_ref"] is None
+        with engine.connect() as conn:
+            assert not conn.execute(
+                text("SELECT EXISTS(SELECT 1 FROM customer_sessions WHERE id=:id)"),
+                {"id": body["session_id"]},
+            ).scalar_one()
     finally:
         engine.dispose()

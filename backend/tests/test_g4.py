@@ -20,6 +20,7 @@ from app.extraction import parse_pdf
 from app.intake import compile_page, proposes
 from app.main import create_app
 from app.model_adapters import ModelAdapter, ProviderUnavailable
+from app.recovery import RecoveryStore, begin_recovery
 from app.structured import table_definitions
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "g4"
@@ -162,11 +163,15 @@ def test_inventory_review_freshness_and_replica_context(tmp_path, corpus):
     }
     responses.update({base + "/" + path: responses[base + "/product"] for path in ("north", "south")})
     engine = database_engine(Settings())
+    recovery_path = tmp_path / "approved.sqlite3"
+    store = RecoveryStore(recovery_path) if corpus == "approved" else None
 
     def supplier(_):
         return Crawler(scope, FixtureTransport(tmp_path, scope.max_bytes, responses))
 
     try:
+        if store:
+            begin_recovery(engine, store, initialise=True)
         removed = responses[base + "/south"]
         responses[base + "/south"] = {"status": 503}
         incomplete = ingest_content(engine, scope, supplier("inventory"), stage_only=True)
@@ -190,7 +195,7 @@ def test_inventory_review_freshness_and_replica_context(tmp_path, corpus):
             "excluded": 0,
         }
         job = enqueue(engine, "inventory", corpus=corpus)
-        assert work_once(engine, supplier, corpus) == job
+        assert work_once(engine, supplier, corpus, store=store) == job
         with engine.connect() as conn:
             result = conn.execute(
                 text("SELECT state,candidate,impact FROM refresh_jobs WHERE id=:id"), {"id": job}
@@ -223,7 +228,7 @@ def test_inventory_review_freshness_and_replica_context(tmp_path, corpus):
         page = compile_page(engine, result.candidate, limit=2)
         assert page["examined"] == 2 and page["outcomes"]["proposed"] == 1
         with pytest.raises(TransitionError, match="approvals"):
-            activate(engine, result.candidate, corpus=corpus)
+            activate(engine, result.candidate, corpus=corpus, store=store, recovery=bool(store))
         for record in rows:
             review_item(
                 engine,
@@ -232,13 +237,15 @@ def test_inventory_review_freshness_and_replica_context(tmp_path, corpus):
                 "approved",
                 "Independently reviewed fictional table and scope",
                 corpus=corpus,
+                store=store,
             )
-        activate(engine, result.candidate, corpus=corpus)
+        activate(engine, result.candidate, corpus=corpus, store=store, recovery=bool(store))
         with TestClient(
             create_app(
                 Settings(
                     retrieval_profile=f"g4-{corpus}",
                     provider_mode="fixture" if corpus == "local" else "deterministic-only",
+                    recovery_store=recovery_path if store else None,
                 )
             )
         ) as client:
@@ -270,7 +277,7 @@ def test_inventory_review_freshness_and_replica_context(tmp_path, corpus):
         (tmp_path / "changed.html").write_text(original.replace("7,500", "8,000"), encoding="utf-8")
         responses[base + "/product"] = {"file": "changed.html", "headers": {"content-type": "text/html"}}
         changed = enqueue(engine, "inventory", corpus=corpus)
-        assert work_once(engine, supplier, corpus) == changed
+        assert work_once(engine, supplier, corpus, store=store) == changed
         with engine.connect() as conn:
             impact = conn.execute(
                 text("SELECT impact FROM refresh_jobs WHERE id=:id"), {"id": changed}

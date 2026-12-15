@@ -2,6 +2,7 @@ from sqlalchemy import text
 
 from app.knowledge import verify_excerpt
 from app.model_adapters import ModelAdapter, ProviderUnavailable, check_provider
+from app.recovery import RecoveryStore, require_ready
 from app.search import corpus_release, safe_evidence, search
 
 
@@ -26,6 +27,9 @@ def check_mode(settings):
 
 
 def ready_release(connection, settings):
+    if settings.retrieval_profile.endswith("-approved"):
+        with RecoveryStore(settings.recovery_store).guard() as record:
+            require_ready(connection, record)
     release = corpus_release(connection, settings.retrieval_profile.split("-", 1)[1])
     if (
         release

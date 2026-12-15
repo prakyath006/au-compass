@@ -52,6 +52,8 @@ services:
     ports: !override ["127.0.0.1:55210:80"]
 '@ | Set-Content -Encoding utf8 evaluation/private/loopback.yaml
 $env:COMPASS_APPROVED_MANIFEST = (Resolve-Path evaluation/private/sample-manifest.json).Path
+# Set this to a provisioned private directory on storage independent of PostgreSQL backups.
+$env:COMPASS_RECOVERY_STATE_DIR = '<absolute path to protected independent directory>'
 $dc = @('--env-file','.env.g4b','-p','au-compass-g4b','-f','compose.yaml',
         '-f','deployment/compose.release.yaml','-f','deployment/compose.approved.yaml',
         '-f','evaluation/private/loopback.yaml',
@@ -60,6 +62,9 @@ docker compose @dc config --quiet
 if ($LASTEXITCODE -ne 0) { throw 'Compose configuration failed.' }
 docker compose @dc up -d --build --wait db backend frontend
 if ($LASTEXITCODE -ne 0) { throw 'Local stack or migration failed.' }
+# Run only for a pristine approved corpus, before the first inventory job.
+docker compose @dc exec -T backend python -m app.recovery initialise
+if ($LASTEXITCODE -ne 0) { throw 'Safety store initialisation failed. Use the recovery procedure for an existing corpus.' }
 docker compose @dc build worker
 if ($LASTEXITCODE -ne 0) { throw 'Worker build failed.' }
 @'
@@ -222,14 +227,16 @@ if (-not $candidateStatus -or $candidateStatus.state -ne 'pending_approval' -or
     @($candidateStatus.checks | Where-Object { -not $_.passed }).Count -gt 0) {
     throw 'Candidate is ineligible for activation. Review source and validation evidence.'
 }
-Invoke-RestMethod "$base/api/v1/admin/releases/$candidate/activate" -Method Post -Headers $publish
+# First publication after initialisation or restore requires explicit recovery completion.
+docker compose @dc exec -T backend python -m app.recovery complete $candidate
+if ($LASTEXITCODE -ne 0) { throw 'Recovery activation failed.' }
 Invoke-RestMethod "$base/readyz"
 $question = '<independently checked factual question about an indexed approved product>'
 Invoke-RestMethod "$base/api/v1/query" -Method Post -ContentType 'application/json' `
     -Body (@{query=$question;language='en';intent='information'} | ConvertTo-Json)
 ```
 
-Activate only after all required approvals and the applicable index checks. HTTP 409 means the transition was blocked; inspect the candidate instead of retrying publication blindly. Confirm `/readyz` in live mode and match the first answer’s release ID, amount, scope, source locator and source version to the original. Next test a reviewed eligibility or fee calculation with the corresponding `intent` and `assessment`, a multi-turn question, Hindi or Hinglish retrieval if approved, and an unsupported attribute that must clarify or abstain. Keep these results private. If the provider is not yet authorised, the separately designated `deterministic-only` profile can prove cited keyword retrieval over the approved sample. Record that evidence separately from live acceptance.
+Activate only after all required approvals and the applicable index checks. Use the publish-role HTTP activation endpoint for later routine releases after the fence is ready. HTTP 409 means the transition was blocked. Inspect the candidate before retrying. Confirm `/readyz` in live mode and match the first answer’s release ID, amount, scope, source locator and source version to the original. Next test a reviewed eligibility or fee calculation with the corresponding `intent` and `assessment`, a multi-turn question, Hindi or Hinglish retrieval if approved, and an unsupported attribute that must clarify or abstain. Keep these results private. If the provider is not yet authorised, the separately designated `deterministic-only` profile can prove cited keyword retrieval over the approved sample. Record that evidence separately from live acceptance.
 
 ## 5. Expand the inventory and run the fair comparison
 
@@ -320,8 +327,26 @@ Follow the [Mumbai rehearsal plan](deployment/aws/README.md) with the supplied I
 
 On the consolidated `feature/final-integration` release candidate, execute these operational checks during G4B live cutover:
 
-1. **Schema migration chain**: Confirm PostgreSQL runs cleanly through `alembic upgrade head` ending at `0007_knowledge_gaps` (`source_versions`, `evidence`, `chunks`, `knowledge_products`, `knowledge_items`, `releases`, `knowledge_reviews`, `source_quarantine`, `customer_sessions`, `telemetry_buckets`, `model_usage_events`, `model_usage_totals`, `knowledge_gap_buckets`, `customer_feedback_tokens`, `customer_feedback_events`, `recovery_reconciliation_state`).
+1. Confirm PostgreSQL migrates to `0008_recovery_fence`. Verify the `approved_safety_checkpoint`, `answer_feedback_tokens`, and `answer_feedback_events` tables.
 2. **Operation-typed model usage & spend accounting**: Tag live compilation/embedding runs explicitly (`--operation initial_ingestion` during initial corpus build and `--operation incremental_refresh` for scheduled delta runs). Monitor cumulative cost and completeness via `GET /api/v1/admin/status` (`model_usage` -> `spending_completeness`, `unavailable_usage_calls`, `dropped_usage_events`, `unpriced_provider_groups`).
 3. **Operational health & alerts**: Verify `GET /api/v1/admin/alerts` alongside `GET /api/v1/admin/status` (`corpus_health`, `worker_health`, `crawl_failures` broken down by HTTP `403`/`429`, and bounded-buffer `telemetry_incomplete` alerts).
 4. **Approved-corpus gap and feedback separation**: Inspect customer feedback and genuine knowledge gaps isolated from fixture tests using `GET /api/v1/admin/gaps?corpus=approved` and `GET /api/v1/admin/feedback?corpus=approved`.
-5. **Mandatory pre-traffic snapshot reconciliation gate**: When restoring any historical PostgreSQL backup before serving `approved`-mode customer traffic, require an authorised live crawl/reconciliation pass (`POST /api/v1/admin/refresh` in approved mode) and verify `GET /api/v1/admin/status` reports `quarantined_sources: 0`, current source freshness, and cleared reconciliation state before enabling public access.
+5. Follow the [historical database recovery procedure](#9-historical-database-recovery) after a restore. Retained quarantines are expected. The recovered release must exclude the affected evidence.
+
+## 9. Historical database recovery
+
+1. Isolate the restored PostgreSQL database. Stop the approved refresh worker and other approved writers before cutover. Mount the existing independent safety directory in the recovery deployment and apply migrations. Never restore the SQLite record from the PostgreSQL backup or create a replacement record for an existing approved corpus.
+2. Check the independent phase and PostgreSQL match. Approved query and readiness return 503 when the checkpoint is missing, mismatched or pending. Stop recovery if the independent record is lost, damaged, or older than the database. Recover its authoritative state before trying again.
+
+   ```powershell
+   docker compose @dc exec -T backend python -m app.recovery status
+   Invoke-RestMethod "$base/readyz" -SkipHttpErrorCheck
+   docker compose @dc exec -T backend python -m app.recovery begin
+   if ($LASTEXITCODE -ne 0) { throw 'Recovery remains blocked.' }
+   ```
+
+3. The `begin` operation reapplies independently recorded evidence quarantines and retains release rejections. Inspect the restored inventory against current authorised withdrawals and invalidations. Queue a new authorised `inventory` refresh and run the worker as in section 2. Do not use raw staged ingestion or resume a crawl to satisfy recovery. If a worker dies with a pending transition, stop the writers and repeat `begin` and the full authorised refresh.
+4. Review exact financial evidence and approve the candidate as in section 4. If the current release was freshly verified without changes, use its ID. Run `python -m app.recovery complete <release>` inside the approved backend with an authorised deployment operator. Completion requires the latest approved inventory to have fetched every release member after reconciliation, and checks freshness, quarantine and required approvals. The dashboard activation and rollback paths remain disabled during recovery.
+5. Check that `status` reports `phase: ready` and `database_matches: true`, then check `/readyz` and sample citations. Resume ingress and scheduled refresh only after the approved checks pass.
+
+The local adapter uses a protected SQLite directory shared by the backend replicas and worker on one host. Keep it on a filesystem with reliable SQLite locks and durable writes, independent of PostgreSQL snapshots. The checksum detects corruption. Protect the directory from replacement, deletion and rollback through filesystem and deployment permissions. The fence detects a missed safety transition. A byte-for-byte copy at the current checkpoint can look identical to the current database, so use the isolated restore procedure for every restore. A file, bind mount or local volume does not cover loss of the host. Multi-host AWS deployment requires a durable independent storage implementation with strongly consistent reads, conditional writes and equivalent serving coordination, and a rehearsal across a host failure. [SQLite durability settings](https://www2.sqlite.org/pragma.html#pragma_synchronous) · [SQLite network filesystem caveats](https://www.sqlite.org/useovernet.html)

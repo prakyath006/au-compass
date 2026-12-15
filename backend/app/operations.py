@@ -13,6 +13,7 @@ from app.gaps import feedback_analytics_summary, gap_analytics_summary
 from app.model_adapters import ProviderUnavailable
 from app.observability import corpus_operations_health, evaluate_alerts, model_usage_summary, telemetry_window
 from app.providers import Transcriber
+from app.recovery import RecoveryStore, RecoveryUnavailable
 from app.search import corpus_release
 from app.security import contains_sensitive_data, sanitize
 
@@ -375,8 +376,9 @@ def operations_router(engine, settings, *, telemetry=None):
                 sanitize(body.rationale),
                 corpus=corpus,
                 actor=role,
+                store=RecoveryStore(settings.recovery_store),
             )
-        except TransitionError as error:
+        except (TransitionError, RecoveryUnavailable) as error:
             raise HTTPException(409, str(error)) from None
         return {"status": body.decision}
 
@@ -385,8 +387,11 @@ def operations_router(engine, settings, *, telemetry=None):
         release: str, action: Literal["activate", "rollback"], role: str = Depends(authorize("publish"))
     ):
         try:
-            activate(engine, release, rollback=action == "rollback", corpus=corpus, actor=role)
-        except TransitionError as error:
+            activate(
+                engine, release, rollback=action == "rollback", corpus=corpus, actor=role,
+                store=RecoveryStore(settings.recovery_store),
+            )
+        except (TransitionError, RecoveryUnavailable) as error:
             raise HTTPException(409, str(error)) from None
         return {"status": "active", "release": release}
 

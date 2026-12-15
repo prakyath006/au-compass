@@ -1,7 +1,20 @@
 services:
+  backend:
+    environment:
+      COMPASS_RECOVERY_STORE: /recovery/approved.sqlite3
+    volumes:
+      - &approved_safety_storage
+        type: bind
+        source: ${COMPASS_RECOVERY_STATE_DIR:?Set the protected independent recovery-state directory}
+        target: /recovery
+        bind:
+          create_host_path: false
   worker:
+    environment:
+      COMPASS_RECOVERY_STORE: /recovery/approved.sqlite3
     command: ["python", "-m", "app.evolve", "--manifest", "/runtime/manifest.json", "--interval", "72000"]
     volumes:
+      - *approved_safety_storage
       - type: bind
         source: ${COMPASS_APPROVED_MANIFEST:?Set the path to the private approved manifest}
         target: /runtime/manifest.json

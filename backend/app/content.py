@@ -71,6 +71,8 @@ def ingest_content(
     stage_only: bool = False,
     resume: UUID | None = None,
 ) -> dict:
+    if manifest.corpus == "approved" and not stage_only:
+        raise ValueError("Approved ingestion requires staged release activation")
     reusable = resume_documents(engine, manifest, resume) if resume else {}
     attempts, urls = crawler.discover()
     run_id = uuid4()

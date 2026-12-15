@@ -1,0 +1,204 @@
+{
+  "from": "0005_g4",
+  "to": "0007_knowledge_gaps",
+  "pgvector": "0.8.7",
+  "preserved": {
+    "sources": {
+      "rows": 14,
+      "sha256": "7ce3cd18881a8fc52cd7739d0476fd010f170ea9f6192a48e9d7d6173fa771a8"
+    },
+    "source_versions": {
+      "rows": 14,
+      "sha256": "50d56e604d2db74eeadf8291d0a36a3fa6dfb5d175dd5daec7c10a03dcf0c2bc"
+    },
+    "evidence": {
+      "rows": 40,
+      "sha256": "0fc07452b98c5b3348355a86dfb33c70365191457ae131df5de18eb23edde3c6"
+    },
+    "chunks": {
+      "rows": 40,
+      "sha256": "a4e4b4bf131fe8a03516effc8cd24cdd4b3c6cefb4a3936bcc88754b28720427"
+    },
+    "knowledge_items": {
+      "rows": 20,
+      "sha256": "1fa84d59b7f427df8d7f10df80d3b6dca8efc221abce4fc859e93c98c0e9fd0a"
+    },
+    "knowledge_reviews": {
+      "rows": 16,
+      "sha256": "931d51b5fa4a3aaa4025909a15a507fddc93b8ebcb68341ac2a92e32171f9b99"
+    },
+    "releases": {
+      "rows": 2,
+      "sha256": "ff83d34f5762c242c8849ff076d5a62f7a370d275f3e802ec1b923996f28e02b"
+    },
+    "release_members": {
+      "rows": 14,
+      "sha256": "8d1f73abb83321976f6361d2199dfd4301a450c21011e82548ad50d0539fff4e"
+    },
+    "release_lifecycle": {
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "active": [
+    "fixture-64fb14ade47604527e7150753752b7cd0064f4fcffd23f8dbb56e6d4312677b9",
+    "local-777fd39b5b976db21f03ddeb124578ac67cd9fc7d0e8dc846042182372fbe12b"
+  ],
+  "new_tables": {
+    "telemetry_buckets": {
+      "constraints": [
+        "telemetry_buckets_abstained_count_not_null",
+        "telemetry_buckets_admission_rejected_count_not_null",
+        "telemetry_buckets_admission_timeout_count_not_null",
+        "telemetry_buckets_answered_count_not_null",
+        "telemetry_buckets_bucket_minute_not_null",
+        "telemetry_buckets_clarification_count_not_null",
+        "telemetry_buckets_corpus_check",
+        "telemetry_buckets_corpus_not_null",
+        "telemetry_buckets_db_checkout_count_not_null",
+        "telemetry_buckets_db_pool_timeouts_not_null",
+        "telemetry_buckets_db_wait_ms_max_not_null",
+        "telemetry_buckets_db_wait_ms_sum_not_null",
+        "telemetry_buckets_model_ms_sum_not_null",
+        "telemetry_buckets_pkey",
+        "telemetry_buckets_provider_failures_not_null",
+        "telemetry_buckets_provider_retries_not_null",
+        "telemetry_buckets_request_ms_max_not_null",
+        "telemetry_buckets_request_ms_sum_not_null",
+        "telemetry_buckets_requests_total_not_null",
+        "telemetry_buckets_retrieval_ms_sum_not_null",
+        "telemetry_buckets_rule_ms_sum_not_null",
+        "telemetry_buckets_sensitive_rejected_count_not_null",
+        "telemetry_buckets_status_2xx_not_null",
+        "telemetry_buckets_status_429_not_null",
+        "telemetry_buckets_status_4xx_not_null",
+        "telemetry_buckets_status_503_not_null",
+        "telemetry_buckets_status_5xx_not_null",
+        "telemetry_buckets_unavailable_count_not_null",
+        "telemetry_buckets_updated_at_not_null",
+        "telemetry_buckets_worker_id_not_null"
+      ],
+      "indexes": [
+        "telemetry_buckets_corpus_minute",
+        "telemetry_buckets_pkey"
+      ]
+    },
+    "model_usage_events": {
+      "constraints": [
+        "model_usage_events_calls_failed_not_null",
+        "model_usage_events_calls_ok_not_null",
+        "model_usage_events_corpus_check",
+        "model_usage_events_corpus_not_null",
+        "model_usage_events_duration_ms_not_null",
+        "model_usage_events_embedding_tokens_not_null",
+        "model_usage_events_id_not_null",
+        "model_usage_events_input_tokens_not_null",
+        "model_usage_events_model_id_not_null",
+        "model_usage_events_operation_type_check",
+        "model_usage_events_operation_type_not_null",
+        "model_usage_events_output_tokens_not_null",
+        "model_usage_events_pkey",
+        "model_usage_events_provider_not_null",
+        "model_usage_events_recorded_at_not_null",
+        "model_usage_events_retries_not_null",
+        "model_usage_events_speech_requests_not_null",
+        "model_usage_events_usage_source_check",
+        "model_usage_events_usage_source_not_null"
+      ],
+      "indexes": [
+        "model_usage_corpus_time",
+        "model_usage_events_pkey"
+      ]
+    },
+    "model_usage_totals": {
+      "constraints": [
+        "model_usage_totals_calls_failed_not_null",
+        "model_usage_totals_calls_ok_not_null",
+        "model_usage_totals_corpus_check",
+        "model_usage_totals_corpus_not_null",
+        "model_usage_totals_duration_ms_not_null",
+        "model_usage_totals_embedding_tokens_not_null",
+        "model_usage_totals_input_tokens_not_null",
+        "model_usage_totals_model_id_not_null",
+        "model_usage_totals_operation_type_check",
+        "model_usage_totals_operation_type_not_null",
+        "model_usage_totals_output_tokens_not_null",
+        "model_usage_totals_pkey",
+        "model_usage_totals_provider_not_null",
+        "model_usage_totals_retries_not_null",
+        "model_usage_totals_speech_requests_not_null",
+        "model_usage_totals_updated_at_not_null",
+        "model_usage_totals_usage_source_check",
+        "model_usage_totals_usage_source_not_null"
+      ],
+      "indexes": [
+        "model_usage_totals_pkey"
+      ]
+    },
+    "knowledge_gap_buckets": {
+      "constraints": [
+        "knowledge_gap_buckets_bucket_minute_not_null",
+        "knowledge_gap_buckets_category_check",
+        "knowledge_gap_buckets_category_not_null",
+        "knowledge_gap_buckets_corpus_check",
+        "knowledge_gap_buckets_corpus_not_null",
+        "knowledge_gap_buckets_event_count_not_null",
+        "knowledge_gap_buckets_intent_not_null",
+        "knowledge_gap_buckets_pkey",
+        "knowledge_gap_buckets_product_not_null",
+        "knowledge_gap_buckets_reason_code_not_null",
+        "knowledge_gap_buckets_release_id_not_null",
+        "knowledge_gap_buckets_updated_at_not_null",
+        "knowledge_gap_buckets_worker_id_not_null"
+      ],
+      "indexes": [
+        "knowledge_gap_buckets_corpus_minute",
+        "knowledge_gap_buckets_pkey"
+      ]
+    },
+    "answer_feedback_tokens": {
+      "constraints": [
+        "answer_feedback_tokens_corpus_check",
+        "answer_feedback_tokens_corpus_not_null",
+        "answer_feedback_tokens_created_at_not_null",
+        "answer_feedback_tokens_expires_at_not_null",
+        "answer_feedback_tokens_intent_not_null",
+        "answer_feedback_tokens_pkey",
+        "answer_feedback_tokens_product_not_null",
+        "answer_feedback_tokens_release_id_not_null",
+        "answer_feedback_tokens_response_status_check",
+        "answer_feedback_tokens_response_status_not_null",
+        "answer_feedback_tokens_session_id_not_null",
+        "answer_feedback_tokens_token_id_not_null"
+      ],
+      "indexes": [
+        "answer_feedback_tokens_expiry",
+        "answer_feedback_tokens_pkey"
+      ]
+    },
+    "answer_feedback_events": {
+      "constraints": [
+        "answer_feedback_events_bucket_minute_not_null",
+        "answer_feedback_events_corpus_check",
+        "answer_feedback_events_corpus_not_null",
+        "answer_feedback_events_id_not_null",
+        "answer_feedback_events_intent_not_null",
+        "answer_feedback_events_pkey",
+        "answer_feedback_events_product_not_null",
+        "answer_feedback_events_rating_check",
+        "answer_feedback_events_rating_not_null",
+        "answer_feedback_events_reason_check",
+        "answer_feedback_events_reason_not_null",
+        "answer_feedback_events_recorded_at_not_null",
+        "answer_feedback_events_release_id_not_null",
+        "answer_feedback_events_token_id_key",
+        "answer_feedback_events_token_id_not_null"
+      ],
+      "indexes": [
+        "answer_feedback_corpus_time",
+        "answer_feedback_events_pkey",
+        "answer_feedback_events_token_id_key"
+      ]
+    }
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "mode": "fixture",
+  "release": "local-777fd39b5b976db21f03ddeb124578ac67cd9fc7d0e8dc846042182372fbe12b",
+  "workload": "mixed",
+  "bursts": [
+    {
+      "requests": 50,
+      "status": {
+        "200": 37,
+        "503": 13
+      },
+      "error_codes": {
+        "non_json_http_503": 9,
+        "admission_timeout": 4
+      },
+      "expected_answers": 37,
+      "p50_ms_all": 4958.55,
+      "p95_ms_all": 6918.24,
+      "p99_ms_all": 7115.86,
+      "p50_ms_200": 5044.61,
+      "p95_ms_200": 6989.38,
+      "p99_ms_200": 7115.86,
+      "api_p95_ms": 6608,
+      "burst_requests_per_second": 6.91,
+      "success_requests_per_second": 5.11,
+      "users": 50,
+      "stop": true
+    }
+  ],
+  "sustained": null
+}

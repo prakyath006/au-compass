@@ -1,5 +1,4 @@
 import argparse
-import hashlib
 import json
 import os
 from collections.abc import Callable
@@ -28,9 +27,20 @@ from app.db import database_engine
 from app.g2_seed import fixture_crawler
 from app.intake import proposes
 from app.observability import cleanup_observability
+from app.recovery import (
+    SAFETY_LOCK,
+    RecoveryStore,
+    RecoveryUnavailable,
+    apply_invalidations,
+    database_checkpoint,
+    matches,
+    next_revision,
+    normalized,
+    persist_database_checkpoint,
+    quarantined_fingerprints,
+)
 from app.search import corpus_release
 
-SAFETY_LOCK = 7260331
 WORKER_LOCK = 7260332
 SCENARIOS = frozenset(
     {
@@ -73,15 +83,6 @@ def enqueue(engine, scenario, trigger="manual", *, actor="local-admin", corpus="
             raise TransitionError("A refresh is already queued or running")
         audit(conn, "refresh_queued", "scheduler" if trigger == "scheduled" else actor, job, corpus)
     return str(job)
-
-
-def normalized(row):
-    snapshot = row["snapshot"]
-    value = {
-        key: snapshot.get(key) for key in ("title", "product", "context", "category", "authority", "sections")
-    }
-    value["effective_date"] = row["effective_date"]
-    return hashlib.sha256(json.dumps(value, default=str, sort_keys=True).encode()).hexdigest()
 
 
 _SOURCES = "SELECT s.canonical_url AS url,v.id,v.content_hash,v.effective_date,v.snapshot FROM source_versions v JOIN sources s ON s.id=v.source_id"
@@ -509,8 +510,9 @@ def structured_changes(conn, base, candidate):
     ]
 
 
-def work_once(engine, supply: Callable[[str], Crawler], corpus="local"):
+def work_once(engine, supply: Callable[[str], Crawler], corpus="local", *, store=None):
     lock = WORKER_LOCK if corpus == "local" else 7260335
+    store = (store or RecoveryStore(None)) if corpus == "approved" else None
     with engine.connect() as worker:
         if not worker.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": lock}).scalar_one():
             return None
@@ -545,6 +547,14 @@ def work_once(engine, supply: Callable[[str], Crawler], corpus="local"):
                     text("UPDATE refresh_jobs SET state='running',started_at=now() WHERE id=:id"),
                     {"id": identifier},
                 )
+            if store:
+                with worker.begin():
+                    worker.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SAFETY_LOCK})
+                    with store.guard() as current:
+                        if current.phase == "pending" or not matches(worker, current):
+                            raise RecoveryUnavailable("Approved refresh requires recovery reconciliation")
+                    pending = next_revision(current)
+                    store.replace(current, pending)
             crawler = supply(job.scenario)
             if crawler.manifest.corpus != corpus or (corpus == "approved" and job.scenario != "inventory"):
                 raise TransitionError("Refresh job does not match the configured corpus")
@@ -553,6 +563,8 @@ def work_once(engine, supply: Callable[[str], Crawler], corpus="local"):
             with worker.begin():
                 worker.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SAFETY_LOCK})
                 active = corpus_release(worker, corpus)
+                if store:
+                    apply_invalidations(worker, pending.invalidations)
                 if not active and job.scenario != "inventory":
                     raise TransitionError("An initial local release must be seeded")
                 if active:
@@ -562,6 +574,12 @@ def work_once(engine, supply: Callable[[str], Crawler], corpus="local"):
                         {"r": active},
                     )
                 impact = change_impact(worker, active, ingestion)
+                if store:
+                    recorded = pending.model_copy(update={
+                        "invalidations": pending.invalidations | quarantined_fingerprints(worker),
+                    })
+                    store.replace(pending, recorded)
+                    persist_database_checkpoint(worker, recorded)
                 impact["coverage"] = ingestion["document_coverage"]
                 if candidate == active or not any(c["kind"] != "formatting" for c in impact["changes"]):
                     candidate = None
@@ -576,6 +594,8 @@ def work_once(engine, supply: Callable[[str], Crawler], corpus="local"):
                         "impact": json.dumps(impact),
                     },
                 )
+            if store:
+                store.replace(recorded, recorded.model_copy(update={"phase": current.phase}))
             # Confirmed quarantine commits before compilation, even if compilation subsequently fails.
             with worker.begin():
                 worker.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SAFETY_LOCK})
@@ -612,7 +632,8 @@ def work_once(engine, supply: Callable[[str], Crawler], corpus="local"):
             worker.commit()
 
 
-def review_item(engine, release, item, decision, rationale, *, corpus="local", actor="local-admin"):
+def review_item(engine, release, item, decision, rationale, *, corpus="local", actor="local-admin", store=None):
+    store = (store or RecoveryStore(None)) if corpus == "approved" else None
     with engine.begin() as conn:
         conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SAFETY_LOCK})
         state = conn.execute(
@@ -622,6 +643,18 @@ def review_item(engine, release, item, decision, rationale, *, corpus="local", a
         ).one_or_none()
         if not state or state.state != "pending_approval" or item not in state.required_reviews:
             raise TransitionError("Review is not available for the exact candidate item")
+        if store:
+            with store.guard() as record:
+                if record.phase == "pending" or not matches(conn, record):
+                    raise RecoveryUnavailable("Approved review is blocked by the recovery fence")
+                if release in record.rejected_releases:
+                    raise TransitionError("Release has an independently recorded rejection")
+            if decision == "rejected":
+                pending = next_revision(record).model_copy(update={
+                    "rejected_releases": record.rejected_releases | {release},
+                })
+                store.replace(record, pending)
+                persist_database_checkpoint(conn, pending)
         try:
             review(conn, release, item, decision, actor, rationale, staged=True)
         except ValueError as error:
@@ -631,12 +664,54 @@ def review_item(engine, release, item, decision, rationale, *, corpus="local", a
             conn.execute(
                 text("UPDATE release_lifecycle SET state='quarantined' WHERE release_id=:r"), {"r": release}
             )
+    if store and decision == "rejected":
+        store.replace(pending, pending.model_copy(update={"phase": record.phase}))
 
 
-def activate(engine, release, *, rollback=False, corpus="local", actor="local-admin"):
+def recovery_inventory_verified(conn, release, reconciled_at):
+    return conn.execute(
+        text("""
+            SELECT EXISTS (
+                SELECT 1 FROM refresh_jobs j JOIN crawl_runs r ON r.id=j.crawl_run
+                WHERE j.corpus='approved' AND r.corpus='approved' AND j.state='complete'
+                  AND j.scenario='inventory' AND j.started_at >= :since
+                  AND r.release_id=:release
+                  AND j.id = (
+                    SELECT latest.id FROM refresh_jobs latest
+                    WHERE latest.corpus='approved' AND latest.started_at >= :since
+                    ORDER BY latest.started_at DESC, latest.id DESC LIMIT 1
+                  )
+                  AND EXISTS(SELECT 1 FROM release_members WHERE release_id=:release)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM release_members m WHERE m.release_id=:release AND NOT EXISTS (
+                        SELECT 1 FROM crawl_attempts a WHERE a.run_id=r.id
+                          AND a.source_version_id=m.source_version_id AND a.kind='document'
+                          AND a.status='indexed' AND a.fetched_at >= :since AND a.request_count > 0
+                    )
+                  )
+            )
+        """),
+        {"release": release, "since": reconciled_at},
+    ).scalar_one()
+
+
+def activate(engine, release, *, rollback=False, corpus="local", actor="local-admin", store=None, recovery=False):
+    store = (store or RecoveryStore(None)) if corpus == "approved" else None
+    if recovery and (not store or rollback):
+        raise TransitionError("Recovery cannot roll back a release")
     with engine.begin() as conn:
         conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SAFETY_LOCK})
         current = corpus_release(conn, corpus)
+        recovering_current = recovery and release == current
+        if store:
+            with store.guard() as record:
+                phase = "recovering" if recovery else "ready"
+                if record.phase != phase or not matches(conn, record):
+                    raise RecoveryUnavailable("Approved activation is blocked by the recovery fence")
+                if release in record.rejected_releases:
+                    raise TransitionError("Release has an independently recorded rejection")
+            if recovery and not recovery_inventory_verified(conn, release, database_checkpoint(conn).reconciled_at):
+                raise TransitionError("A complete fresh authorised inventory is required for this release")
         target = (
             conn.execute(
                 text("""SELECT l.* FROM release_lifecycle l JOIN releases r ON r.id=l.release_id
@@ -646,12 +721,16 @@ def activate(engine, release, *, rollback=False, corpus="local", actor="local-ad
             .mappings()
             .one_or_none()
         )
-        expected = "superseded" if rollback else "pending_approval"
-        if not target or target["state"] != expected or (not rollback and target["parent_id"] != current):
+        expected = "active" if recovering_current else "superseded" if rollback else "pending_approval"
+        if not target or target["state"] != expected or (
+            not rollback and not recovering_current and target["parent_id"] != current
+        ):
             raise TransitionError("Invalid or stale release transition")
         if quarantine_overlap(conn, release):
             raise TransitionError("Release contains confirmed obsolete evidence")
-        if not rollback and (not target["checks"] or not all(check["passed"] for check in target["checks"])):
+        if not rollback and not recovering_current and (
+            not target["checks"] or not all(check["passed"] for check in target["checks"])
+        ):
             raise TransitionError("Mandatory validation did not pass")
         unapproved = conn.execute(
             text("""SELECT id FROM unnest(CAST(:ids AS text[])) id WHERE NOT EXISTS
@@ -661,6 +740,10 @@ def activate(engine, release, *, rollback=False, corpus="local", actor="local-ad
         ).scalar_one_or_none()
         if unapproved:
             raise TransitionError("Required approvals are missing")
+        if store:
+            pending = next_revision(record).model_copy(update={"release": release})
+            store.replace(record, pending)
+            persist_database_checkpoint(conn, pending)
         activate_release_members(conn, corpus, release)
         conn.execute(
             text("UPDATE release_lifecycle SET state='superseded' WHERE release_id=:id"), {"id": current}
@@ -668,7 +751,9 @@ def activate(engine, release, *, rollback=False, corpus="local", actor="local-ad
         conn.execute(
             text("UPDATE release_lifecycle SET state='active' WHERE release_id=:id"), {"id": release}
         )
-        audit(conn, "rolled_back" if rollback else "activated", actor, release, corpus)
+        audit(conn, "recovery_activated" if recovery else "rolled_back" if rollback else "activated", actor, release, corpus)
+    if store:
+        store.replace(pending, pending.model_copy(update={"phase": "ready"}))
 
 
 def schedule(engine, interval=86400, scenario=None, corpus="local"):
@@ -722,10 +807,11 @@ def main():
 
         corpus, scenario = "local", None
     engine = database_engine(settings, pool_size=2, max_overflow=1)
+    store = RecoveryStore(settings.recovery_store) if corpus == "approved" else None
     try:
         while True:
             schedule(engine, args.interval, scenario, corpus)
-            work_once(engine, supply, corpus)
+            work_once(engine, supply, corpus, store=store)
             if args.once:
                 break
             sleep(min(2, args.interval))
