@@ -11,8 +11,10 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from app.api import Claim
 from app.banking import Assessment
 from app.conversation import SessionState
+from app.model_adapters import GroundedExplanation
 from app.security import contains_model_instructions, contains_sensitive_data, sanitize
 
 PlannerIntent = Literal[
@@ -764,24 +766,43 @@ def should_use_model_planner(
     user_query: str,
     use_external: bool,
 ) -> bool:
-    """Only invoke the LLM planner when deterministic planning leaves genuine NLP work."""
+    """Use the LLM planner for conversational, ambiguous, multilingual, or open-ended requests in live mode."""
     if not use_external:
         return False
     if plan.policy_blocked or plan.intent in {"greeting", "gratitude", "capabilities", "out_of_scope"}:
         return False
     if plan.ambiguous_candidates or plan.unknown_product_mention:
         return False
+    lowered = user_query.strip().lower()
+    open_ended = bool(
+        re.search(
+            r"\b(?:which account|which one|which savings|recommend|suggest|best|good for|suitable|"
+            r"first job|student|fit|choose|explain|why|kaunsa|kaunsi|sahi rahega|chahiye)\b",
+            lowered,
+        )
+    )
     if plan.language != "en":
-        # Straightforward deterministic non-English rewrites with exact product & clear structured intent stay fast:
-        if plan.intent in {"comparison", "discovery", "fee", "eligibility"} and (
+        if plan.intent == "discovery" and plan.operands.max_minimum_balance is not None:
+            return False
+        if not open_ended and plan.intent in {"comparison", "discovery", "fee", "eligibility"} and (
             plan.products or plan.intent == "discovery"
         ):
             return False
         return True
-    # Pure English queries with clear structured routing stay on fast deterministic path.
-    if plan.intent in {"comparison", "discovery", "fee", "eligibility"}:
+    # Keep short direct exact single-product EN attribute lookups fast; route open-ended/ambiguous EN to planner.
+    if (
+        not open_ended
+        and plan.intent == "information"
+        and len(plan.products) == 1
+        and bool(plan.attributes)
+        and len(lowered.split()) <= 12
+    ):
         return False
-    return False
+    if not open_ended and plan.intent in {"comparison", "discovery", "fee", "eligibility"} and (
+        plan.products or plan.intent == "discovery"
+    ):
+        return False
+    return open_ended or not plan.products or not plan.attributes
 
 
 def validate_model_plan(
@@ -829,19 +850,21 @@ def validate_model_plan(
     raw_ops = raw.operands.model_dump(exclude_none=True)
     for num_field in ("age", "monthly_balance", "fixed_deposit", "max_minimum_balance"):
         if num_field in raw_ops and num_field not in validated_ops:
-            try:
-                norm_val = str(Decimal(str(raw_ops[num_field]).replace(",", "")).normalize())
-            except InvalidOperation:
-                return deterministic_fallback.model_copy(update={"source": "rejected_model"})
+            raw_tokens = _extract_numeric_tokens(str(raw_ops[num_field]))
+            if len(raw_tokens) != 1:
+                continue
+            norm_val = raw_tokens.pop()
             if norm_val not in user_numbers:
                 return deterministic_fallback.model_copy(update={"source": "rejected_model"})
             validated_ops[num_field] = int(Decimal(norm_val)) if num_field == "age" else Decimal(norm_val)
+    final_intent = raw.intent if raw.intent != "clarification" else deterministic_fallback.intent
+    if final_intent == "discovery" and "monthly_balance" in validated_ops and "max_minimum_balance" not in validated_ops:
+        validated_ops["max_minimum_balance"] = validated_ops["monthly_balance"]
     try:
         final_assessment = Assessment.model_validate(validated_ops)
     except ValidationError:
         final_assessment = deterministic_fallback.operands
 
-    final_intent = raw.intent if raw.intent != "clarification" else deterministic_fallback.intent
     attributes = list(dict.fromkeys(raw.attributes or deterministic_fallback.attributes))
 
     return QueryPlan(
@@ -859,3 +882,147 @@ def validate_model_plan(
         policy_blocked=False,
         source="model_validated",
     )
+
+
+def verify_generated_explanation(
+    raw_json: str,
+    *,
+    user_query: str,
+    release_products: list[str],
+    solution: Any,
+) -> tuple[list[Claim], list[str]] | None:
+    """Strictly verify an LLM-synthesized customer explanation against verified evidence and traces."""
+    try:
+        parsed = GroundedExplanation.model_validate_json(raw_json)
+    except ValidationError:
+        return None
+
+    valid_citation_ids = {c.id for c in solution.citations}
+    allowed_numbers = _extract_numeric_tokens(user_query)
+    for cit in solution.citations:
+        allowed_numbers.update(_extract_numeric_tokens(cit.excerpt))
+    for cl in solution.claims:
+        allowed_numbers.update(_extract_numeric_tokens(cl.text))
+    for tr in solution.traces:
+        if tr.amount is not None:
+            allowed_numbers.update(_extract_numeric_tokens(str(tr.amount)))
+        for cond in tr.conditions:
+            allowed_numbers.update(_extract_numeric_tokens(str(cond.expected)))
+        for val in tr.provided.values():
+            allowed_numbers.update(_extract_numeric_tokens(str(val)))
+
+    claims_out: list[Claim] = []
+    combined_parts: list[str] = []
+    for para in parsed.summary_paragraphs:
+        clean_text = sanitize(para.text)
+        if not clean_text or contains_model_instructions(clean_text) or contains_sensitive_data(clean_text):
+            return None
+        cids = list(dict.fromkeys(cid for cid in para.citation_ids if cid in valid_citation_ids))
+        if len(cids) != len(para.citation_ids):
+            return None
+        if valid_citation_ids and not cids:
+            return None
+        para_nums = _extract_numeric_tokens(clean_text)
+        if not para_nums.issubset(allowed_numbers):
+            return None
+        claims_out.append(Claim(text=clean_text, citation_ids=cids))
+        combined_parts.append(clean_text)
+
+    if not claims_out:
+        return None
+
+    full_text = "\n\n".join(combined_parts)
+    full_nums = _extract_numeric_tokens(full_text)
+    for tr in solution.traces:
+        if tr.amount is not None:
+            expected_amt = _extract_numeric_tokens(str(tr.amount))
+            if not expected_amt.issubset(full_nums):
+                return None
+
+    valid_followups: list[str] = []
+    for item in parsed.suggested_followups[:3]:
+        q = sanitize(item).strip()
+        if not q or len(q) > 120 or contains_model_instructions(q) or contains_sensitive_data(q):
+            continue
+        if not _extract_numeric_tokens(q).issubset(allowed_numbers):
+            continue
+        valid_followups.append(q)
+
+    return claims_out, valid_followups
+
+
+def default_followups(
+    plan: QueryPlan,
+    solution: Any,
+    release_products: list[str],
+) -> list[str]:
+    """Generate strictly grounded, context-aware suggested follow-up prompts."""
+    if plan.intent == "clarification" and plan.ambiguous_candidates:
+        return [f"Tell me about {name.title()}" for name in plan.ambiguous_candidates[:3]]
+
+    prods = [p.title() for p in (plan.products or [])]
+    if not prods and release_products:
+        sample = [p.title() for p in release_products[:2]]
+        if plan.intent in {"greeting", "gratitude", "capabilities"}:
+            out: list[str] = []
+            if len(sample) >= 2:
+                out.append(f"Compare {sample[0]} and {sample[1]}")
+            if sample:
+                out.append(f"What is the minimum balance for {sample[0]}?")
+            out.append("I have Rs. 1500 — which accounts can I satisfy?")
+            return out[:3]
+        if plan.intent == "discovery" and sample:
+            return [
+                f"Compare {sample[0]} and {sample[1]}" if len(sample) >= 2 else f"Tell me more about {sample[0]}",
+                f"Am I eligible for {sample[0]}?",
+            ]
+        return []
+
+    if len(prods) >= 2:
+        if plan.language == "hinglish":
+            return [
+                "Inmein se kiska minimum balance kam hai aur kitna fark hai?",
+                f"{prods[0]} ki eligibility kya hai?",
+                f"{prods[1]} ki monthly fee kitni hai?",
+            ]
+        if plan.language == "hi":
+            return [
+                f"{prods[0]} की पात्रता शर्तें क्या हैं?",
+                f"{prods[1]} का मासिक शुल्क कितना है?",
+                "इनमें से किसमें न्यूनतम बैलेंस कम है?",
+            ]
+        return [
+            "Which account requires less balance to maintain, and by how much?",
+            f"What are the eligibility conditions for {prods[0]}?",
+            f"What is the monthly fee for {prods[1]}?",
+        ]
+
+    single = prods[0]
+    other = next((p.title() for p in release_products if p.lower() != single.lower()), None)
+    attr = plan.attributes[0] if plan.attributes else None
+    if plan.language == "hinglish":
+        sug = [
+            f"{single} ki eligibility shartein kya hain?",
+            f"{single} ki monthly fee kitni lagti hai?",
+        ]
+        if other:
+            sug.append(f"{single} aur {other} ko compare karein")
+        return sug[:3]
+    if plan.language == "hi":
+        sug = [
+            f"{single} की पात्रता शर्तें क्या हैं?",
+            f"{single} का मासिक शुल्क कितना है?",
+        ]
+        if other:
+            sug.append(f"{single} और {other} की तुलना करें")
+        return sug[:3]
+    sug = []
+    if attr != "eligibility":
+        sug.append(f"What are the eligibility conditions for {single}?")
+    if attr != "fee":
+        sug.append(f"Estimate the monthly fee for {single}")
+    if attr != "balance":
+        sug.append(f"What is the monthly minimum balance for {single}?")
+    if other and len(sug) < 3:
+        sug.append(f"Compare {single} and {other}")
+    return sug[:3]

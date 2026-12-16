@@ -277,25 +277,32 @@ def store_embedding(
 
 
 def index_embeddings(
-    engine: Engine, provider: EmbeddingProvider, batch: int, *, release_id=None, max_batches=None
+    engine: Engine,
+    provider: EmbeddingProvider,
+    batch: int,
+    *,
+    release_id=None,
+    max_batches=None,
+    corpus: str | None = None,
 ) -> int:
     total = 0
+    target_corpus = corpus or "approved"
     with engine.begin() as connection:
         connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:model))"), {"model": provider.model})
-        release = release_id or corpus_release(connection, "approved")
+        release = release_id or corpus_release(connection, target_corpus)
         if (
             release
             and not connection.execute(
                 text("""
             SELECT 1 FROM releases r LEFT JOIN release_lifecycle l ON l.release_id=r.id
-            WHERE r.id=:r AND r.corpus='approved' AND (r.active OR l.state='pending_approval')
+            WHERE r.id=:r AND r.corpus=:corpus AND (r.active OR l.state='pending_approval')
         """),
-                {"r": release},
+                {"r": release, "corpus": target_corpus},
             ).scalar_one_or_none()
         ):
             raise ValueError("The selected release cannot receive embeddings")
         if not release:
-            raise ValueError("No eligible approved content release")
+            raise ValueError(f"No eligible {target_corpus} content release")
         batches = 0
         while max_batches is None or batches < max_batches:
             pending = connection.execute(
@@ -326,10 +333,11 @@ def index_embeddings(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Index the approved release with its configured, authorised embedding provider."
+        description="Index the active or pending release with its configured, authorised embedding provider."
     )
     parser.add_argument("--release")
     parser.add_argument("--max-batches", type=int, default=1, choices=range(1, 101), metavar="1..100")
+    parser.add_argument("--corpus", choices=["approved", "local"], default=None)
     parser.add_argument(
         "--operation",
         choices=["initial_ingestion", "incremental_refresh"],
@@ -337,19 +345,26 @@ def main() -> None:
     )
     args = parser.parse_args()
     settings = Settings()
-    provider = ModelAdapter(settings)
+    target_corpus = args.corpus or ("approved" if settings.retrieval_profile.endswith("-approved") else "local")
     engine = database_engine(settings)
+    provider = ModelAdapter(settings, engine=engine, corpus=target_corpus)
     op_type = args.operation
     try:
         if op_type is None:
             with engine.connect() as conn:
-                has_active = corpus_release(conn, "approved") is not None
+                has_active = corpus_release(conn, target_corpus) is not None
             op_type = "incremental_refresh" if has_active and args.release else "initial_ingestion"
-        print(
-            f"Indexed {index_embeddings(engine, provider, settings.embedding_batch_size, release_id=args.release, max_batches=args.max_batches)} approved chunks"
+        count = index_embeddings(
+            engine,
+            provider,
+            settings.embedding_batch_size,
+            release_id=args.release,
+            max_batches=args.max_batches,
+            corpus=target_corpus,
         )
+        print(f"Indexed {count} {target_corpus} chunks")
     finally:
-        provider.log_usage(engine=engine, corpus="approved", operation_type=op_type or "initial_ingestion")
+        provider.log_usage(engine=engine, corpus=target_corpus, operation_type=op_type or "initial_ingestion")
         engine.dispose()
 
 

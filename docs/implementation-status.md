@@ -51,7 +51,7 @@ All verified local engineering packages are consolidated on `feature/final-integ
 
 See the [final integration report](../evaluation/reports/final-integration/REPORT.md).
 
-Approved readiness and answer finalisation compare the PostgreSQL checkpoint from `0008_recovery_fence` (current Alembic head: `0010_conversational_context`) with a separate safety record. The record preserves source invalidations and rejected releases. Restored or interrupted deployments require reconciliation, a fresh authorised inventory and explicit activation. See the [independent acceptance report](../evaluation/reports/independent-acceptance/REPORT.md) and [recovery procedure](../LIVE_INTEGRATION_RUNBOOK.md#9-historical-database-recovery). The local SQLite adapter supports same-host replicas. Independent storage across host failures and the AWS restore workflow remain deployment requirements.
+Approved readiness and answer finalisation compare the PostgreSQL checkpoint from `0008_recovery_fence` (current Alembic head: `0011_live_budget`) with a separate safety record. The record preserves source invalidations and rejected releases. Restored or interrupted deployments require reconciliation, a fresh authorised inventory and explicit activation. See the [independent acceptance report](../evaluation/reports/independent-acceptance/REPORT.md) and [recovery procedure](../LIVE_INTEGRATION_RUNBOOK.md#9-historical-database-recovery). The local SQLite adapter supports same-host replicas. Independent storage across host failures and the AWS restore workflow remain deployment requirements.
 
 ## G4C Conversational Intelligence Layer (`feature/conversational-intelligence`)
 
@@ -64,4 +64,14 @@ Builds on `5edc2176` with a database-driven conversational planning, resolution,
 
 See the [G4C conversational verification report](../evaluation/reports/g4c-conversational/REPORT.md).
 
-The next implementation milestone is G4B, genuine banking integration. OpenAI access is intended by the organiser. Authorised source scope, model IDs, project credentials, comparative live benchmarks, live conversational OpenAI browser validation, and AWS infrastructure provisioning remain pending. See the [live integration runbook](../LIVE_INTEGRATION_RUNBOOK.md).
+## Live AI Product Experience (`feature/live-product-experience`)
+
+Extends `e2b53d6` into a complete interactive conversational banking product backed by configured OpenAI credentials (`gpt-6-luna`, `text-embedding-3-small`, `gpt-transcribe`) over clearly labelled synthetic banking data (`http://127.0.0.1:55280/`):
+
+- **Atomic $5.00 live budget guard (`0011_live_budget`, [observability.py](../backend/app/observability.py), [model_adapters.py](../backend/app/model_adapters.py))**: PostgreSQL-backed pre-dispatch spend reservations (`model_budget_ledger`), per-request attempt cap, WAV duration cap, zero uncontrolled retries, and fail-closed HTTP `503` if budget is reached.
+- **Verified grounded response generation ([planner.py](../backend/app/planner.py), [main.py](../backend/app/main.py))**: Strict OpenAI JSON Schema normalization (`_strict_openai_schema`), `explain_answer`, and server-side numeric/citation verification (`verify_generated_explanation`) with automatic deterministic fallback.
+- **Modern multi-turn UI & dedicated widget ([main.tsx](../frontend/src/main.tsx), [answer.tsx](../frontend/src/answer.tsx), [styles.css](../frontend/src/styles.css))**: Persistent `localStorage` threads, compact bottom Enter-to-send composer with microphone controls, context-aware follow-up chips, turn-scoped source drawers, dedicated `?embed=1` widget, and preserved `?admin=1` operations dashboard.
+
+See the [live product readiness report](../evaluation/reports/live-product/REPORT.md).
+
+Authorised AU Bank sitemap inventory, human banking policy sign-off, live competitive G5 benchmarks, and AWS infrastructure provisioning remain pending. See the [live integration runbook](../LIVE_INTEGRATION_RUNBOOK.md).

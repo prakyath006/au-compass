@@ -49,6 +49,7 @@ def test_initial_release_is_idempotent_and_sealed(engine):
             "0008_recovery_fence",
             "0009_provider_usage",
             "0010_conversational_context",
+            "0011_live_budget",
         }
         counts = connection.execute(
             text("""

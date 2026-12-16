@@ -63,6 +63,7 @@ class QueryResponse(BaseModel):
     execution_traces: list[Execution] = Field(default_factory=list)
     knowledge_release: str | None = None
     answer_ref: UUID | None = None
+    suggested_followups: list[str] = Field(default_factory=list)
     mode: Mode
     latency_ms: int = Field(ge=0)
 

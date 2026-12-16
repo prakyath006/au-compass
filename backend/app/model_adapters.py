@@ -19,7 +19,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.config import Settings
 from app.db import database_engine
-from app.observability import record_model_usage
+from app.observability import (
+    BudgetExceeded,
+    record_model_usage,
+    reserve_model_budget,
+    settle_model_budget,
+)
 
 logger = logging.getLogger("uvicorn.error.compass.providers")
 
@@ -130,6 +135,39 @@ class EvidenceSelection(BaseModel):
     evidence_ids: list[str] = Field(max_length=3)
 
 
+class CitedParagraph(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=600)
+    citation_ids: list[str] = Field(default_factory=list, max_length=6)
+
+
+class GroundedExplanation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    summary_paragraphs: list[CitedParagraph] = Field(min_length=1, max_length=4)
+    suggested_followups: list[str] = Field(default_factory=list, max_length=3)
+
+
+def _strict_openai_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a Pydantic JSON schema for OpenAI Structured Outputs (strict: true)."""
+    node = json.loads(json.dumps(schema))
+
+    def walk(obj: Any) -> Any:
+        if isinstance(obj, list):
+            return [walk(item) for item in obj]
+        if not isinstance(obj, dict):
+            return obj
+        for drop in ("default", "minLength", "maxLength", "minItems", "maxItems"):
+            obj.pop(drop, None)
+        if obj.get("type") == "object" and isinstance(obj.get("properties"), dict):
+            obj["additionalProperties"] = False
+            obj["required"] = list(obj["properties"].keys())
+        for k, v in list(obj.items()):
+            obj[k] = walk(v)
+        return obj
+
+    return walk(node)
+
+
 def validate_selection(raw: str, allowed: set[str]) -> list[str]:
     try:
         ids = EvidenceSelection.model_validate_json(raw).evidence_ids
@@ -140,7 +178,7 @@ def validate_selection(raw: str, allowed: set[str]) -> list[str]:
 
 def check_provider(settings: Settings) -> None:
     if (
-        settings.retrieval_profile not in {"g1-approved", "g4-approved"}
+        settings.retrieval_profile not in {"g1-approved", "g4-approved", "g4-local"}
         or settings.provider_mode != "live"
         or not settings.allow_provider_calls
         or settings.provider is None
@@ -164,10 +202,20 @@ def check_provider(settings: Settings) -> None:
 
 
 class ModelAdapter:
-    def __init__(self, settings: Settings):
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        engine=None,
+        corpus: str | None = None,
+        max_attempts: int | None = None,
+    ):
         init_started = perf_counter()
         check_provider(settings)
         self.settings = settings
+        self.engine = engine
+        self.corpus = corpus or ("approved" if settings.retrieval_profile.endswith("-approved") else "local")
+        self.max_attempts = max_attempts
         self.model = f"{settings.provider}:{settings.embedding_model}"
         self.dimensions = settings.embedding_dimensions
         self.usage = Usage()
@@ -230,8 +278,32 @@ class ModelAdapter:
             raise ProviderUnavailable("provider initialisation failed") from None
         self.sdk_init_ms = round((perf_counter() - init_started) * 1000, 2)
 
+    def _reserve_estimate(self, call_type: str, est_input_tokens: int = 1600) -> Decimal:
+        if call_type == "transcription":
+            rate = self.settings.cost_speech_per_minute_usd or Decimal("0.01")
+            return Decimal(str(self.settings.max_audio_seconds)) * rate / Decimal("60")
+        if call_type == "embedding":
+            rate = self.settings.cost_embedding_per_million_usd or Decimal("0.05")
+            return Decimal(max(256, est_input_tokens)) * rate / Decimal("1000000")
+        in_rate = self.settings.cost_input_per_million_usd or Decimal("0.20")
+        out_rate = self.settings.cost_output_per_million_usd or Decimal("1.00")
+        return (
+            Decimal(max(512, est_input_tokens)) * in_rate + Decimal(self.settings.max_output_tokens) * out_rate
+        ) / Decimal("1000000")
+
     @contextmanager
-    def _measure(self, call_type: str, model_id: str):
+    def _measure(self, call_type: str, model_id: str, *, est_input_tokens: int = 1600):
+        if self.max_attempts is not None and self.usage.requests >= self.max_attempts:
+            raise ProviderUnavailable("per-request provider attempt budget reached")
+        reserved = Decimal("0")
+        if self.settings.model_spend_limit_usd is not None:
+            est = self._reserve_estimate(call_type, est_input_tokens=est_input_tokens)
+            try:
+                reserved = reserve_model_budget(
+                    self.engine, self.corpus, est, self.settings.model_spend_limit_usd
+                )
+            except BudgetExceeded as error:
+                raise ProviderUnavailable(str(error)) from None
         call = Usage(requests=1, speech_requests=int(call_type == "transcription"))
         started = perf_counter()
         try:
@@ -247,6 +319,7 @@ class ModelAdapter:
         finally:
             call.duration_ms = round((perf_counter() - started) * 1000)
             cost = self._cost(call_type, call)
+            settle_model_budget(self.engine, self.corpus, reserved, cost or Decimal("0"))
             key = call_type, model_id, call.usage_source, cost is not None
             self._pending_usage.setdefault(key, Usage()).merge(call)
             self.usage.merge(call)
@@ -348,7 +421,7 @@ class ModelAdapter:
                     "type": "json_schema",
                     "name": "evidence_selection",
                     "strict": True,
-                    "schema": EvidenceSelection.model_json_schema(),
+                    "schema": _strict_openai_schema(EvidenceSelection.model_json_schema()),
                 }
             },
         )
@@ -493,12 +566,70 @@ class ModelAdapter:
                         "type": "json_schema",
                         "name": "query_plan",
                         "strict": True,
-                        "schema": schema,
+                        "schema": _strict_openai_schema(schema),
                     }
                 },
             ).strip()
         return self._generate(
             "interpretation", instruction, payload, timeout_override=timeout_override
+        ).strip()
+
+    def explain_answer(
+        self,
+        *,
+        question: str,
+        language: str,
+        status: str,
+        verified_claims: list[dict[str, Any]],
+        citations: list[dict[str, str]],
+        traces: list[dict[str, Any]],
+        matches: list[dict[str, Any]],
+        clarification: str | None = None,
+        timeout_override: float | None = None,
+    ) -> str:
+        instruction = (
+            "You are AU Compass, a concise, accurate, natural conversational banking assistant. "
+            "Communicate ONLY using the verified banking claims, evidence excerpts, product matches, "
+            "and deterministic calculation results supplied in the JSON payload. "
+            "Reply naturally in the requested language ('en' for clear English, 'hi' for natural Devanagari Hindi, "
+            "'hinglish' for natural conversational Roman Hindi-English mix). "
+            "Every paragraph in summary_paragraphs MUST cite exact citation_ids from the supplied evidence when stating product facts or figures. "
+            "NEVER introduce any amount, rate, balance, fee, age, product name, or eligibility rule not explicitly present in the payload. "
+            "NEVER alter calculated fee amounts or TRUE/FALSE/UNKNOWN outcomes. "
+            "Include up to 3 concise, practical suggested_followups relevant to the conversation without inventing new products or facts."
+        )
+        payload = json.dumps(
+            {
+                "question": question,
+                "target_language": language,
+                "status": status,
+                "verified_claims": verified_claims,
+                "citations": citations,
+                "deterministic_traces": traces,
+                "product_matches": matches,
+                "clarification": clarification,
+            },
+            ensure_ascii=False,
+        )
+        if len(payload) > 16_000:
+            raise ProviderUnavailable("grounded explanation input exceeds boundary")
+        if self.settings.provider == "openai":
+            return self._generate(
+                "generation",
+                instruction,
+                payload,
+                timeout_override=timeout_override,
+                text={
+                    "format": {
+                        "type": "json_schema",
+                        "name": "grounded_explanation",
+                        "strict": True,
+                        "schema": _strict_openai_schema(GroundedExplanation.model_json_schema()),
+                    }
+                },
+            ).strip()
+        return self._generate(
+            "generation", instruction, payload, timeout_override=timeout_override
         ).strip()
 
     async def transcribe(self, audio: bytes, *, media_type: str) -> str:
@@ -508,6 +639,10 @@ class ModelAdapter:
             or not self.settings.speech_model
         ):
             raise ProviderUnavailable("speech provider is unavailable")
+        if media_type == "audio/wav" and len(audio) >= 44:
+            byte_rate = int.from_bytes(audio[28:32], "little", signed=False)
+            if byte_rate > 0 and (len(audio) - 44) / byte_rate > self.settings.max_audio_seconds:
+                raise ProviderUnavailable("audio duration exceeds limit")
         suffix = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/wav": "wav"}[media_type]
         model_id = self.settings.speech_model
 

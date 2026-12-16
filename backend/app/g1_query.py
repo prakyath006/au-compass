@@ -17,7 +17,7 @@ def check_mode(settings):
         "g1-approved": {"deterministic-only", "live"},
         "g2-local": {"fixture"},
         "g3-local": {"fixture"},
-        "g4-local": {"fixture"},
+        "g4-local": {"fixture", "live"},
         "g4-approved": {"deterministic-only", "live"},
     }
     if settings.provider_mode not in permitted[settings.retrieval_profile]:

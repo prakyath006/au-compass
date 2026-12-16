@@ -398,7 +398,7 @@ def operations_router(engine, settings, *, telemetry=None):
     return admin
 
 
-def voice_router(transcriber: Transcriber | None = None):
+def voice_router(transcriber: Transcriber | None = None, *, max_audio_seconds: float = 20.0):
     voice = APIRouter(prefix="/api/v1")
 
     @voice.post("/voice")
@@ -414,6 +414,10 @@ def voice_router(transcriber: Transcriber | None = None):
             data.extend(part)
         if not data.startswith(signatures[media]) or (media == "audio/wav" and data[8:12] != b"WAVE"):
             return voice_status(422, "invalid_audio")
+        if media == "audio/wav" and len(data) >= 44:
+            byte_rate = int.from_bytes(data[28:32], "little", signed=False)
+            if byte_rate > 0 and (len(data) - 44) / byte_rate > max_audio_seconds:
+                return voice_status(413, "audio_too_long")
         if transcriber is None:
             return voice_status(503, "transcription_unavailable")
         try:

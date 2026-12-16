@@ -21,6 +21,79 @@ _USAGE_OPERATIONS = {
     "initial_ingestion", "incremental_refresh", "customer_interaction", "voice_transcription", "canary",
 }
 
+
+class BudgetExceeded(Exception):
+    """Raised before dispatch when the configured model spend ceiling would be exceeded."""
+
+
+def reserve_model_budget(
+    engine: Engine | None,
+    corpus: str,
+    reserve_usd: Decimal,
+    limit_usd: Decimal | None,
+) -> Decimal:
+    """Atomically check and reserve worst-case model spend before an external API call."""
+    if limit_usd is None:
+        return Decimal("0")
+    if engine is None:
+        raise BudgetExceeded("Live spend limit requires a configured PostgreSQL ledger")
+    reserve = max(Decimal("0"), reserve_usd)
+    with engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO model_budget_ledger (corpus) VALUES (:corpus) ON CONFLICT DO NOTHING"),
+            {"corpus": corpus},
+        )
+        row = (
+            conn.execute(
+                text("SELECT reserved_usd, spent_usd FROM model_budget_ledger WHERE corpus = :corpus FOR UPDATE"),
+                {"corpus": corpus},
+            )
+            .mappings()
+            .one()
+        )
+        totals_spent = conn.execute(
+            text(
+                "SELECT COALESCE(SUM(estimated_cost_usd), 0) FROM model_usage_totals "
+                "WHERE corpus = :corpus AND usage_source = 'provider_reported'"
+            ),
+            {"corpus": corpus},
+        ).scalar_one()
+        effective_spent = max(Decimal(row["spent_usd"]), Decimal(totals_spent or 0))
+        reserved = Decimal(row["reserved_usd"])
+        if effective_spent + reserved + reserve > limit_usd:
+            raise BudgetExceeded("Configured model spend budget reached")
+        conn.execute(
+            text(
+                "UPDATE model_budget_ledger SET reserved_usd = :reserved, spent_usd = :spent, updated_at = now() "
+                "WHERE corpus = :corpus"
+            ),
+            {"corpus": corpus, "reserved": reserved + reserve, "spent": effective_spent},
+        )
+    return reserve
+
+
+def settle_model_budget(
+    engine: Engine | None,
+    corpus: str,
+    reserved_usd: Decimal,
+    actual_usd: Decimal,
+) -> None:
+    """Release an unused pre-dispatch reservation and record actual cost atomically."""
+    if engine is None or (reserved_usd <= 0 and actual_usd <= 0):
+        return
+    with engine.begin() as conn:
+        conn.execute(
+            text("""
+                INSERT INTO model_budget_ledger (corpus, reserved_usd, spent_usd)
+                VALUES (:corpus, 0, :actual)
+                ON CONFLICT (corpus) DO UPDATE SET
+                    reserved_usd = GREATEST(0, model_budget_ledger.reserved_usd - :reserved),
+                    spent_usd = model_budget_ledger.spent_usd + :actual,
+                    updated_at = now()
+            """),
+            {"corpus": corpus, "reserved": max(Decimal("0"), reserved_usd), "actual": max(Decimal("0"), actual_usd)},
+        )
+
 _NUMERIC_FIELDS = (
     "requests_total",
     "status_2xx",
@@ -641,12 +714,32 @@ def model_usage_summary(
     )
     unpriced_provider_groups = sum(1 for r in rows if r["unpriced_calls"])
     unpriced_provider_calls = sum(int(r["unpriced_calls"]) for r in rows)
+    ledger = (
+        conn.execute(
+            text("SELECT reserved_usd, spent_usd FROM model_budget_ledger WHERE corpus = :corpus"),
+            {"corpus": corpus},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    spent_total = max(provider_reported_cost, Decimal(ledger["spent_usd"])) if ledger else provider_reported_cost
+    reserved_total = Decimal(ledger["reserved_usd"]) if ledger else Decimal("0")
+    remaining = (
+        max(Decimal("0"), settings.model_spend_limit_usd - spent_total - reserved_total)
+        if settings.model_spend_limit_usd is not None
+        else None
+    )
     return {
         "by_operation": by_operation,
         "estimated_provider_cost_usd": str(provider_reported_cost) if has_priced_provider_events else None,
         "spend_limit_usd": str(settings.model_spend_limit_usd)
         if settings.model_spend_limit_usd is not None
         else None,
+        "budget_ledger": {
+            "spent_usd": str(spent_total),
+            "reserved_usd": str(reserved_total),
+            "remaining_usd": str(remaining) if remaining is not None else None,
+        },
         "spending_completeness": {
             "complete": dropped_usage_events == 0 and unavailable_calls == 0 and unpriced_provider_groups == 0,
             "dropped_usage_events": dropped_usage_events,

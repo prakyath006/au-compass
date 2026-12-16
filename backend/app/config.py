@@ -59,7 +59,10 @@ class Settings(BaseSettings):
     provider_timeout: float = 10
     provider_retries: int = 1
     embedding_batch_size: int = 8
-    max_output_tokens: int = 256
+    max_output_tokens: int = 512
+    max_provider_attempts_per_request: int = Field(default=4, ge=1, le=10)
+    max_audio_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
+    enable_grounded_generation: bool = True
     reasoning_effort: Literal["none", "minimal", "low", "medium", "high"] | None = None
     request_deadline_seconds: float = Field(default=12.0, ge=1.0, le=60.0)
     planner_deadline_reserve_seconds: float = Field(default=2.0, ge=0.0, le=15.0)

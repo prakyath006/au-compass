@@ -8,9 +8,9 @@ export function VoiceInput({ api, language, onTranscript }: { api: string; langu
   const active = useRef<MediaRecorder | null>(null)
   const timer = useRef<number | undefined>(undefined)
   const copy = {
-    en: ['Start recording', 'Stop recording', 'Request transcription', 'Recording. You can stop at any time.'],
-    hi: ['रिकॉर्डिंग शुरू करें', 'रिकॉर्डिंग रोकें', 'लिप्यंतरण का अनुरोध करें', 'रिकॉर्डिंग जारी है। आप कभी भी रोक सकते हैं।'],
-    hinglish: ['Recording shuru karein', 'Recording rokein', 'Transcript maangein', 'Recording chal rahi hai. Aap kabhi bhi rok sakte hain.'],
+    en: ['Voice input', 'Stop', 'Transcribe', 'Listening… tap Stop when done.'],
+    hi: ['आवाज़ से पूछें', 'रोकें', 'लिप्यंतरण करें', 'सुन रहा है… पूरा होने पर रोकें।'],
+    hinglish: ['Voice input', 'Rokein', 'Transcribe karein', 'Sun raha hoon… complete hone par rokein.'],
   }[language]
 
   useEffect(() => () => {
@@ -46,7 +46,7 @@ export function VoiceInput({ api, language, onTranscript }: { api: string; langu
         recorder.stream.getTracks().forEach(track => track.stop())
         setRecording(false)
         setAudio(exceeded || !size ? null : new Blob(chunks, { type: type.split(';')[0] }))
-        setMessage(exceeded ? 'Recording is too large. Use manual input.' : 'Recording stopped. It has not been sent.')
+        setMessage(exceeded ? 'Recording was too long. Please type your question.' : 'Clip ready. Tap Transcribe to convert to text.')
       }
       active.current = recorder
       setAudio(null)
@@ -56,7 +56,7 @@ export function VoiceInput({ api, language, onTranscript }: { api: string; langu
       timer.current = window.setTimeout(stop, 15_000)
     } catch {
       stream?.getTracks().forEach(track => track.stop())
-      setMessage('Microphone unavailable or permission denied. Use manual input.')
+      setMessage('Microphone unavailable or permission denied. You can type below.')
     } finally {
       setPending(false)
     }
@@ -65,16 +65,18 @@ export function VoiceInput({ api, language, onTranscript }: { api: string; langu
   async function transcribe() {
     if (!audio) return
     setPending(true)
+    setMessage('Transcribing audio…')
     try {
-      const response = await fetch(`${api}/api/v1/voice`, { method: 'POST', body: audio, signal: AbortSignal.timeout(8000) })
+      const response = await fetch(`${api}/api/v1/voice`, { method: 'POST', body: audio, signal: AbortSignal.timeout(15_000) })
       const result = await response.json()
       if (response.ok && result.status === 'transcribed' && typeof result.text === 'string') {
         onTranscript(result.text)
-        setMessage('Review the transcribed question before sending.')
-      } else setMessage(result.status === 'transcription_unavailable'
-        ? 'Transcription is unavailable. Use manual input.' : 'The recording could not be processed. Use manual input.')
+        setMessage('Transcribed. Review and send when ready.')
+      } else setMessage(result.status === 'transcription_unavailable' || result.status === 'audio_too_long'
+        ? 'Voice transcription could not process that clip. Please type instead.'
+        : 'Could not transcribe clearly. Please try again or type.')
     } catch {
-      setMessage('Voice service unavailable. Use manual input.')
+      setMessage('Voice service could not be reached. Please type below.')
     } finally {
       setAudio(null)
       setPending(false)
@@ -82,10 +84,18 @@ export function VoiceInput({ api, language, onTranscript }: { api: string; langu
   }
 
   return <div className="voice-control">
-    <button type="button" disabled={pending} className="secondary-button" onClick={recording ? stop : start}>
-      {!recording && <span className="mic-icon" aria-hidden="true" />}{recording ? copy[1] : copy[0]}
+    <button
+      type="button"
+      disabled={pending}
+      className={recording ? 'mic-button is-recording' : 'mic-button'}
+      aria-label={recording ? 'Stop recording' : 'Start recording'}
+      title={recording ? copy[1] : copy[0]}
+      onClick={recording ? stop : start}
+    >
+      <span className="mic-icon" aria-hidden="true" />
+      <span>{recording ? copy[1] : copy[0]}</span>
     </button>
-    {audio && <button type="button" disabled={pending} onClick={transcribe} className="secondary-button">{copy[2]}</button>}
-    {message && <p aria-live="polite">{message}</p>}
+    {audio && <button type="button" disabled={pending} onClick={transcribe} className="transcribe-chip">{copy[2]}</button>}
+    {message && <p className="voice-status" aria-live="polite">{message}</p>}
   </div>
 }

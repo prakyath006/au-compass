@@ -70,42 +70,40 @@ def render_social_prefix(kind: str | None, language: str) -> str:
     return ""
 
 
-def conversational_answer(intent: str, language: str) -> Answer:
+def conversational_answer(intent: str, language: str, *, query: str = "") -> Answer:
+    low = query.strip().lower()
     if intent == "greeting":
+        if any(w in low for w in ("morning", "afternoon", "evening")):
+            en_msg = "Good day! Ask me anything about savings accounts, eligibility rules, minimum balances, or monthly fees."
+        elif re.search(r"\b(?:hi|hey|hii+)\b", low):
+            en_msg = "Hi there! I'm AU Compass — ask me to compare savings accounts, check eligibility, estimate fees, or look up product terms."
+        else:
+            en_msg = "Hello! Ask me to compare savings accounts, check minimum balances, estimate monthly fees, or assess your eligibility."
         messages = {
-            "en": (
-                "Hello! I can help you find and compare indexed banking products, check minimum balance "
-                "requirements, estimate monthly fees, and assess eligibility conditions."
-            ),
-            "hi": (
-                "नमस्ते! मैं अनुक्रमित बैंकिंग उत्पादों को खोजने, तुलना करने, न्यूनतम बैलेंस जांचने, "
-                "शुल्क का अनुमान लगाने और पात्रता शर्तें देखने में आपकी मदद कर सकता हूँ।"
-            ),
-            "hinglish": (
-                "Namaste! Main indexed banking products search aur compare karne, minimum balance dekhne, "
-                "monthly fee calculate karne, aur eligibility check karne mein madad kar sakta hoon."
-            ),
+            "en": en_msg,
+            "hi": "नमस्ते! आप बचत खातों की तुलना करने, न्यूनतम बैलेंस जांचने, शुल्क का अनुमान लगाने या पात्रता देखने के बारे में कुछ भी पूछ सकते हैं।",
+            "hinglish": "Namaste! Aap savings accounts compare karne, minimum balance dekhne, monthly fee calculate karne ya eligibility check karne ke baare mein poochh sakte hain.",
         }
         return Answer("answered", messages.get(language, messages["en"]))
     if intent == "gratitude":
         messages = {
-            "en": "You're welcome! Let me know if you would like to check another banking product or compare terms.",
-            "hi": "आपका स्वागत है! यदि आप किसी अन्य बैंकिंग उत्पाद या शर्त की जानकारी चाहते हैं तो बताएं।",
-            "hinglish": "Aapka swagat hai! Agar aap kisi aur banking product ya terms ke baare mein jaanna chahein to poochhein.",
+            "en": "Glad to help! Feel free to ask about another account, compare options, or check eligibility anytime.",
+            "hi": "आपका स्वागत है! किसी भी अन्य बैंकिंग उत्पाद, तुलना या पात्रता के बारे में बेझिझक पूछें।",
+            "hinglish": "Koi baat nahi! Kisi aur banking account, comparison ya eligibility ke baare mein jab chahein poochh sakte hain.",
         }
         return Answer("answered", messages.get(language, messages["en"]))
     messages = {
         "en": (
-            "I answer banking questions grounded strictly in verified documents from the active knowledge release: "
-            "product terms, minimum balances, fee calculations, eligibility assessments, and side-by-side comparisons."
+            "I can help you compare savings products side by side, check minimum balance requirements, "
+            "calculate monthly fees, and evaluate eligibility conditions using verified product terms."
         ),
         "hi": (
-            "मैं सक्रिय नॉलेज रिलीज़ के सत्यापित दस्तावेज़ों के आधार पर बैंकिंग उत्पादों की जानकारी, "
-            "न्यूनतम बैलेंस, शुल्क गणना, पात्रता और तुलना प्रदान करता हूँ।"
+            "मैं सत्यापित उत्पाद शर्तों के आधार पर बचत खातों की तुलना, न्यूनतम बैलेंस, "
+            "मासिक शुल्क गणना और पात्रता मूल्यांकन में आपकी मदद कर सकता हूँ।"
         ),
         "hinglish": (
-            "Main active knowledge release ke verified documents ke base par banking products, minimum balance, "
-            "fee calculation, eligibility check aur comparisons mein madad karta hoon."
+            "Main verified product terms ke base par savings accounts compare karne, minimum balance dekhne, "
+            "monthly fee calculate karne aur eligibility evaluate karne mein madad kar sakta hoon."
         ),
     }
     return Answer("answered", messages.get(language, messages["en"]))
@@ -691,7 +689,9 @@ def answer_g2(
     intent = route(lowered, explicit)
     if intent == "information":
         provider = provider_override or (
-            ModelAdapter(settings) if corpus == "approved" and settings.provider_mode == "live" else None
+            ModelAdapter(settings, engine=connection.engine, corpus=corpus)
+            if settings.provider_mode == "live"
+            else None
         )
         try:
             ans = textual_answer(

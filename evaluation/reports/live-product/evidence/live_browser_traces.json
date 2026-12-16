@@ -1,0 +1,198 @@
+{
+  "console_errors": [
+    "Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)"
+  ],
+  "voice_status": "Could not transcribe clearly. Please try again or type.",
+  "sensitive_alert": "Remove sensitive information and try again.",
+  "mobile_horizontal_overflow": false,
+  "widget_horizontal_overflow": false,
+  "traces": [
+    {
+      "url": "/api/v1/query",
+      "http_status": 200,
+      "request_id": "f3f5c9b209c54a84937096e0d2054271",
+      "status": "answered",
+      "language": "en",
+      "latency_ms": 42,
+      "answer": "Hi there! I'm AU Compass — ask me to compare savings accounts, check eligibility, estimate fees, or look up product terms.",
+      "citation_ids": [],
+      "suggested_followups": [
+        "Compare Alder Savings and Ash Savings",
+        "What is the minimum balance for Alder Savings?",
+        "I have Rs. 1500 — which accounts can I satisfy?"
+      ],
+      "execution_traces": []
+    },
+    {
+      "url": "/api/v1/query",
+      "http_status": 200,
+      "request_id": "c7cf74eefccd4a23ad221384487bcab4",
+      "status": "answered",
+      "language": "en",
+      "latency_ms": 3333,
+      "answer": "Juniper Savings requires a monthly minimum balance of INR 2500, while Maple Savings requires INR 1200. Maple’s minimum is INR 1300 lower, so it may suit you better if you tend to keep a lower monthly balance.\nJuniper Savings — Monthly minimum balance is INR 2500.\nMaple Savings — Monthly minimum balance is INR 1200.",
+      "citation_ids": [
+        "13",
+        "19"
+      ],
+      "suggested_followups": [
+        "Which account requires less balance to maintain, and by how much?",
+        "What are the eligibility conditions for Juniper Savings?",
+        "What is the monthly fee for Maple Savings?"
+      ],
+      "execution_traces": []
+    },
+    {
+      "url": "/api/v1/query",
+      "http_status": 200,
+      "request_id": "5483cbbbcfc14ac6bdac69e469758af6",
+      "status": "clarification",
+      "language": "en",
+      "latency_ms": 1742,
+      "answer": "The monthly fee can’t be determined yet because the supplied fee rule applies to the rural-branch and branch-channel scope, and those details are missing. Please tell me whether your branch is rural and whether you’re asking about a branch transaction.",
+      "citation_ids": [
+        "18"
+      ],
+      "suggested_followups": [
+        "What are the eligibility conditions for Maple Savings?",
+        "Estimate the monthly fee for Maple Savings",
+        "Compare Maple Savings and Alder Savings"
+      ],
+      "execution_traces": [
+        {
+          "rule_id": "fe84e07ca4630714288bd9569ba7d56b463967bf78b8fa6ed9c3930e5aee67f2",
+          "product": "maple savings",
+          "kind": "fee",
+          "knowledge_release": "local-777fd39b5b976db21f03ddeb124578ac67cd9fc7d0e8dc846042182372fbe12b",
+          "evidence_ids": [
+            "18"
+          ],
+          "applicable": "UNKNOWN",
+          "conditions": [
+            {
+              "field": "branch",
+              "operator": "eq",
+              "expected": "rural",
+              "outcome": "UNKNOWN"
+            },
+            {
+              "field": "channel",
+              "operator": "eq",
+              "expected": "branch",
+              "outcome": "UNKNOWN"
+            }
+          ],
+          "provided": {},
+          "missing": [
+            "branch",
+            "channel"
+          ],
+          "outcome": "UNKNOWN",
+          "amount": null,
+          "currency": null
+        }
+      ]
+    },
+    {
+      "url": "/api/v1/query",
+      "http_status": 200,
+      "request_id": "6d7d2335545149a89e89cc7dd8e47389",
+      "status": "answered",
+      "language": "hinglish",
+      "latency_ms": 1453,
+      "answer": "Aapke ₹1,500 balance ke liye Maple Savings aur Willow Savings dono options fit hote hain: Maple ka monthly minimum balance ₹1,200 hai, aur Willow ka ₹1,500. Dono ki full eligibility conditions abhi confirm nahi hain, isliye final choice se pehle eligibility check karni hogi.",
+      "citation_ids": [
+        "13",
+        "19",
+        "25"
+      ],
+      "suggested_followups": [
+        "Kya aap Maple aur Willow ki eligibility compare karna chahenge?"
+      ],
+      "execution_traces": []
+    },
+    {
+      "url": "/api/v1/query",
+      "http_status": 200,
+      "request_id": "d4cb6d20239e41dda8aca6b28cbff3e2",
+      "status": "answered",
+      "language": "hi",
+      "latency_ms": 3528,
+      "answer": "Maple Savings का मासिक न्यूनतम बैलेंस INR 1200 है।",
+      "citation_ids": [
+        "19"
+      ],
+      "suggested_followups": [
+        "Maple Savings की पात्रता शर्तें क्या हैं?",
+        "Maple Savings का मासिक शुल्क कितना है?",
+        "Maple Savings और Alder Savings की तुलना करें"
+      ],
+      "execution_traces": []
+    },
+    {
+      "url": "/api/v1/voice",
+      "http_status": 422,
+      "request_id": null,
+      "status": "transcript_requires_manual_input",
+      "language": null,
+      "latency_ms": null,
+      "answer": null,
+      "citation_ids": [],
+      "suggested_followups": [],
+      "execution_traces": []
+    },
+    {
+      "url": "/api/v1/query",
+      "http_status": 200,
+      "request_id": "6a3cf413984548c8a1a4d6a7f209138d",
+      "status": "abstained",
+      "language": "en",
+      "latency_ms": 47,
+      "answer": "The available evidence does not support this request.",
+      "citation_ids": [],
+      "suggested_followups": [],
+      "execution_traces": []
+    },
+    {
+      "url": "/api/v1/query",
+      "http_status": 200,
+      "request_id": "ab2365bc7eb04eeb8893cdf664dde77a",
+      "status": "abstained",
+      "language": "en",
+      "latency_ms": 152,
+      "answer": "The available evidence does not support this request.",
+      "citation_ids": [],
+      "suggested_followups": [],
+      "execution_traces": []
+    },
+    {
+      "url": "/api/v1/query",
+      "http_status": 422,
+      "request_id": null,
+      "status": null,
+      "language": null,
+      "latency_ms": null,
+      "answer": "Remove sensitive information and try again.",
+      "citation_ids": [],
+      "suggested_followups": [],
+      "execution_traces": []
+    },
+    {
+      "url": "/widget/api/v1/query",
+      "http_status": 200,
+      "request_id": "e58d36db4b5f418bb007da2126daf08b",
+      "status": "answered",
+      "latency_ms": 3479,
+      "answer": "A bank statement summarises posted transactions for a statement period.",
+      "citation_ids": [
+        "38"
+      ]
+    }
+  ],
+  "screenshots": [
+    "desktop_welcome.png",
+    "desktop_chat.png",
+    "mobile_chat.png",
+    "widget_chat.png"
+  ]
+}

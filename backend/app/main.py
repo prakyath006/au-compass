@@ -55,11 +55,13 @@ from app.observability import TelemetryCollector
 from app.operations import operations_router, voice_router
 from app.planner import (
     RawModelPlan,
+    default_followups,
     load_release_products,
     plan_deterministic,
     resolve_products,
     should_use_model_planner,
     validate_model_plan,
+    verify_generated_explanation,
 )
 from app.recovery import SAFETY_LOCK, RecoveryStore, RecoveryUnavailable, require_ready
 from app.retrieval import active_release, retrieve
@@ -328,7 +330,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     class Speech:
         async def transcribe(self, audio: bytes, *, media_type: str) -> str:
-            model = ModelAdapter(settings)
+            model = ModelAdapter(settings, engine=engine, corpus=corpus)
             try:
                 return await model.transcribe(audio, media_type=media_type)
             finally:
@@ -361,7 +363,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.telemetry = telemetry
     app.include_router(operations_router(engine, settings, telemetry=telemetry))
     app.include_router(
-        voice_router(Speech() if corpus == "approved" and settings.allow_speech_calls else None)
+        voice_router(
+            Speech() if settings.allow_speech_calls and (settings.provider_mode == "live" or corpus == "approved") else None,
+            max_audio_seconds=settings.max_audio_seconds,
+        )
     )
     app.add_middleware(
         RequestBoundary,
@@ -598,7 +603,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if scoped:
                 deadline = RequestDeadline(settings.request_deadline_seconds, started=request.state.started)
                 use_external = (
-                    (corpus == "approved" and settings.provider_mode == "live")
+                    settings.provider_mode == "live"
                     or (settings.simulated_test_provider and settings.provider_mode == "fixture" and corpus == "local")
                 )
 
@@ -635,7 +640,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         model = (
                             SimulatedTestProvider(settings)
                             if settings.simulated_test_provider
-                            else ModelAdapter(settings)
+                            else ModelAdapter(
+                                settings,
+                                engine=engine,
+                                corpus=corpus,
+                                max_attempts=settings.max_provider_attempts_per_request,
+                            )
                         )
                         request.state.sdk_init_ms = getattr(model, "sdk_init_ms", 0.0)
                         plan_budget = deadline.budget_for(
@@ -691,8 +701,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
                     # Conversational greetings / gratitude / capabilities: respond naturally without gap logging.
                     if plan.intent in {"greeting", "gratitude", "capabilities"}:
-                        conv = conversational_answer(plan.intent, plan.language)
-                        return result(conv.status, conv.answer, active, language=plan.language)
+                        conv = conversational_answer(plan.intent, plan.language, query=cleaned)
+                        followups = default_followups(plan, conv, release_products)
+                        return result(
+                            conv.status,
+                            conv.answer,
+                            active,
+                            language=plan.language,
+                            suggested_followups=followups,
+                        )
 
                     # Explicit unknown product: abstain cleanly with zero unrelated evidence.
                     if plan.unknown_product_mention:
@@ -728,6 +745,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             active,
                             language=plan.language,
                             clarification=clarification_q,
+                            suggested_followups=default_followups(plan, None, release_products),
                         )
 
                     # Policy refusal or unsupported domain.
@@ -791,7 +809,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             model = (
                                 SimulatedTestProvider(settings)
                                 if settings.simulated_test_provider
-                                else ModelAdapter(settings)
+                                else ModelAdapter(
+                                    settings,
+                                    engine=engine,
+                                    corpus=corpus,
+                                    max_attempts=settings.max_provider_attempts_per_request,
+                                )
                             )
                             request.state.sdk_init_ms = getattr(model, "sdk_init_ms", 0.0)
                         if plan.intent == "information":
@@ -970,6 +993,83 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         )
                     if (final_valid and g4 and (remembered_products or last_attr)) or answer_ref is not None:
                         serving.commit()
+
+                    followups = default_followups(plan, solution, release_products)
+                    if (
+                        settings.provider_mode == "live"
+                        and settings.enable_grounded_generation
+                        and solution.status in {"answered", "partial", "clarification"}
+                        and solution.citations
+                        and model is not None
+                        and model.usage.requests < settings.max_provider_attempts_per_request
+                    ):
+                        # Release DB connection & shared lock cleanly before external generation call.
+                        fence.release()
+                        explain_budget = deadline.budget_for(reserve_downstream=0.15, min_stage=1.2)
+                        if explain_budget is not None:
+                            try:
+                                raw_exp = model.explain_answer(
+                                    question=cleaned,
+                                    language=plan.language,
+                                    status=solution.status,
+                                    verified_claims=[
+                                        {"text": c.text, "citation_ids": c.citation_ids}
+                                        for c in solution.claims
+                                    ],
+                                    citations=[
+                                        {"id": c.id, "locator": c.locator, "excerpt": c.excerpt}
+                                        for c in solution.citations
+                                    ],
+                                    traces=[
+                                        {
+                                            "product": t.product,
+                                            "kind": t.kind,
+                                            "applicable": t.applicable,
+                                            "outcome": t.outcome,
+                                            "amount": str(t.amount) if t.amount is not None else None,
+                                            "currency": t.currency,
+                                            "missing": t.missing,
+                                        }
+                                        for t in solution.traces
+                                    ],
+                                    matches=[
+                                        {
+                                            "product": m.product,
+                                            "satisfied": m.satisfied,
+                                            "unsatisfied": m.unsatisfied,
+                                            "unknown": m.unknown,
+                                            "citation_ids": m.citation_ids,
+                                        }
+                                        for m in solution.matches
+                                    ],
+                                    clarification=solution.clarification,
+                                    timeout_override=explain_budget,
+                                )
+                                verified = verify_generated_explanation(
+                                    raw_exp,
+                                    user_query=cleaned,
+                                    release_products=release_products,
+                                    solution=solution,
+                                )
+                                if verified is not None:
+                                    gen_claims, gen_followups = verified
+                                    if plan.intent == "comparison" and solution.matches and len(solution.matches) >= 2:
+                                        row_claims = [c for c in solution.claims if " — " in c.text]
+                                        if row_claims:
+                                            solution.claims = [*gen_claims, *row_claims]
+                                            solution.answer = "\n".join(c.text for c in solution.claims)
+                                        else:
+                                            solution.claims = gen_claims
+                                            solution.answer = "\n\n".join(c.text for c in gen_claims)
+                                    else:
+                                        solution.claims = gen_claims
+                                        solution.answer = "\n\n".join(c.text for c in gen_claims)
+                                    if gen_followups:
+                                        followups = gen_followups
+                            except (ProviderUnavailable, ProviderTimeout):
+                                # Preserve verified deterministic answer cleanly on optional explanation timeout/budget limit.
+                                pass
+
                     return result(
                         solution.status,
                         solution.answer,
@@ -981,6 +1081,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         execution_traces=solution.traces,
                         language=plan.language,
                         answer_ref=answer_ref,
+                        suggested_followups=followups,
                     )
                 finally:
                     if model is not None:

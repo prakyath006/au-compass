@@ -13,10 +13,9 @@ test('helpful, unhelpful, duplicate prevention, widget mode, and mobile responsi
     }
   })
 
-  await page.getByLabel(/ask about a fictional banking product/i).fill('What is the monthly minimum balance for Maple Savings?')
+  await page.getByLabel(/ask au compass/i).fill('What is the monthly minimum balance for Maple Savings?')
   await page.getByRole('button', { name: 'Ask Compass' }).click()
-  await expect(page.getByRole('heading', { name: 'Answer', exact: true })).toBeVisible()
-  const fbRegion = page.getByRole('region', { name: 'Answer feedback' })
+  const fbRegion = page.locator('.chat-turn').first().getByRole('region', { name: 'Answer feedback' })
   await expect(fbRegion).toBeVisible()
   const overflows = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
   expect(overflows).toBe(false)
@@ -31,20 +30,21 @@ test('helpful, unhelpful, duplicate prevention, widget mode, and mobile responsi
   expect(replay.status()).toBe(409)
 
   // 2. Unhelpful feedback with predefined reason
-  await page.getByLabel(/ask about a fictional banking product/i).fill('What is the monthly minimum balance for Juniper Savings?')
+  await page.getByLabel(/ask au compass/i).fill('What is the monthly minimum balance for Juniper Savings?')
   await page.getByRole('button', { name: 'Ask Compass' }).click()
-  await expect(fbRegion.getByRole('button', { name: 'Not helpful', exact: true })).toBeVisible()
-  await fbRegion.getByRole('button', { name: 'Not helpful', exact: true }).click()
-  await fbRegion.getByRole('button', { name: 'Information appears outdated' }).click()
-  await expect(fbRegion.getByRole('status')).toHaveText('Feedback recorded. Thank you.')
+  const secondFb = page.locator('.chat-turn').last().getByRole('region', { name: 'Answer feedback' })
+  await expect(secondFb.getByRole('button', { name: 'Not helpful', exact: true })).toBeVisible()
+  await secondFb.getByRole('button', { name: 'Not helpful', exact: true }).click()
+  await secondFb.getByRole('button', { name: 'Information appears outdated' }).click()
+  await expect(secondFb.getByRole('status')).toHaveText('Feedback recorded. Thank you.')
 
-  // 3. Embedded widget surface verification
+  // 3. Dedicated embedded widget surface verification
   await page.setViewportSize({ width: 420, height: 680 })
   await page.goto('/?embed=1')
-  await expect(page.locator('main.embedded')).toBeVisible()
-  await page.getByLabel(/ask about a fictional banking product/i).fill('What is a bank statement?')
+  await expect(page.locator('main.widget-shell.embedded')).toBeVisible()
+  await page.getByLabel(/ask au compass/i).fill('What is a bank statement?')
   await page.getByRole('button', { name: 'Ask Compass' }).click()
-  await expect(page.getByRole('heading', { name: 'Answer', exact: true })).toBeVisible()
+  await expect(page.locator('.answer-card')).toContainText(/transaction/i)
 })
 
 test('knowledge gaps, RBAC permissions, and integrated release workflow in admin dashboard', async ({ page }) => {
@@ -58,9 +58,9 @@ test('knowledge gaps, RBAC permissions, and integrated release workflow in admin
 
   // Trigger an abstained gap query first
   await page.goto('/')
-  await page.getByLabel(/ask about a fictional banking product/i).fill('What is cryptocurrency custody?')
+  await page.getByLabel(/ask au compass/i).fill('What is cryptocurrency custody?')
   await page.getByRole('button', { name: 'Ask Compass' }).click()
-  await expect(page.getByRole('heading', { name: /insufficient evidence/i })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /could not confirm from verified sources/i })).toBeVisible()
 
   // Monitor role inspects Knowledge gaps and feedback
   await page.goto('/?admin=1')
@@ -100,7 +100,7 @@ test('knowledge gaps, RBAC permissions, and integrated release workflow in admin
 
   // Verify updated rule is immediately served
   await page.goto('/')
-  await page.getByLabel(/ask about a fictional banking product/i).fill('What is the monthly minimum balance for Juniper Savings?')
+  await page.getByLabel(/ask au compass/i).fill('What is the monthly minimum balance for Juniper Savings?')
   await page.getByRole('button', { name: 'Ask Compass' }).click()
   await expect(page.locator('.answer-claims')).toContainText('10000')
 })
