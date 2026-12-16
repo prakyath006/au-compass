@@ -1,0 +1,185 @@
+{
+  "queries": [
+    {
+      "q": "c1_compare",
+      "status": "answered",
+      "req": "bef7faf196434ff3bab3667c685185e4"
+    },
+    {
+      "q": "c3_followup_diff",
+      "status": "answered",
+      "req": "bfc2bf055c164760b650ff66239ff6db"
+    },
+    {
+      "q": "c6_hinglish_compare",
+      "status": "answered",
+      "req": "ee34acadb6cd4b7e823d81723f38b23e"
+    },
+    {
+      "q": "c7_greeting",
+      "status": "answered",
+      "req": "0b00ccd6ea4345a287c2090ad14150c2"
+    }
+  ],
+  "structured_backend_logs": [
+    {
+      "event": "request_complete",
+      "request_id": "b4492a6801d74d5fbe35b01300539458",
+      "status": 200,
+      "outcome": "answered",
+      "route": "/api/v1/query",
+      "latency_ms": 92,
+      "retrieval_ms": 0.0,
+      "rule_ms": 39.86,
+      "model_ms": 0.0,
+      "db_phase1_ms": 27.08,
+      "plan_ms": 3.23,
+      "db_phase3_ms": 0.0,
+      "final_verify_ms": 0.0,
+      "sdk_init_ms": 0.0,
+      "skipped_selection": false
+    },
+    {
+      "event": "request_complete",
+      "request_id": "c7403e362b8d456e82130e0f0fbe8c8d",
+      "status": 200,
+      "outcome": "answered",
+      "route": "/api/v1/query",
+      "latency_ms": 33,
+      "retrieval_ms": 0.0,
+      "rule_ms": 15.72,
+      "model_ms": 0.0,
+      "db_phase1_ms": 4.25,
+      "plan_ms": 0.15,
+      "db_phase3_ms": 0.0,
+      "final_verify_ms": 0.0,
+      "sdk_init_ms": 0.0,
+      "skipped_selection": false
+    },
+    {
+      "event": "request_complete",
+      "request_id": "b5d5de4d4da4407e82962dd0229d622f",
+      "status": 200,
+      "outcome": "answered",
+      "route": "/api/v1/query",
+      "latency_ms": 11,
+      "retrieval_ms": 0.0,
+      "rule_ms": 0.0,
+      "model_ms": 0.0,
+      "db_phase1_ms": 6.25,
+      "plan_ms": 0.06,
+      "db_phase3_ms": 0.0,
+      "final_verify_ms": 0.0,
+      "sdk_init_ms": 0.0,
+      "skipped_selection": false
+    },
+    {
+      "event": "request_complete",
+      "request_id": "f2111a7958c44ec79b93e672955052e7",
+      "status": 200,
+      "outcome": "other",
+      "route": "/healthz",
+      "latency_ms": 1
+    },
+    {
+      "event": "request_complete",
+      "request_id": "d0251e45b761475d875186ba9b6f533c",
+      "status": 200,
+      "outcome": "other",
+      "route": "/healthz",
+      "latency_ms": 1
+    },
+    {
+      "event": "request_complete",
+      "request_id": "f9549e9758a044de98505864e95749d3",
+      "status": 200,
+      "outcome": "other",
+      "route": "/healthz",
+      "latency_ms": 1
+    },
+    {
+      "event": "request_complete",
+      "request_id": "c531b68344d7402c97800927cd32bc1a",
+      "status": 200,
+      "outcome": "other",
+      "route": "/healthz",
+      "latency_ms": 2
+    },
+    {
+      "event": "request_complete",
+      "request_id": "e41f4cf5751b45088c45fec5b48a2877",
+      "status": 200,
+      "outcome": "other",
+      "route": "/healthz",
+      "latency_ms": 1
+    },
+    {
+      "event": "request_complete",
+      "request_id": "bef7faf196434ff3bab3667c685185e4",
+      "status": 200,
+      "outcome": "answered",
+      "route": "/api/v1/query",
+      "latency_ms": 65,
+      "retrieval_ms": 0.0,
+      "rule_ms": 36.2,
+      "model_ms": 0.0,
+      "db_phase1_ms": 4.42,
+      "plan_ms": 0.13,
+      "db_phase3_ms": 0.0,
+      "final_verify_ms": 0.0,
+      "sdk_init_ms": 0.0,
+      "skipped_selection": false
+    },
+    {
+      "event": "request_complete",
+      "request_id": "bfc2bf055c164760b650ff66239ff6db",
+      "status": 200,
+      "outcome": "answered",
+      "route": "/api/v1/query",
+      "latency_ms": 67,
+      "retrieval_ms": 0.0,
+      "rule_ms": 32.6,
+      "model_ms": 0.0,
+      "db_phase1_ms": 4.04,
+      "plan_ms": 0.15,
+      "db_phase3_ms": 0.0,
+      "final_verify_ms": 0.0,
+      "sdk_init_ms": 0.0,
+      "skipped_selection": false
+    },
+    {
+      "event": "request_complete",
+      "request_id": "ee34acadb6cd4b7e823d81723f38b23e",
+      "status": 200,
+      "outcome": "answered",
+      "route": "/api/v1/query",
+      "latency_ms": 35,
+      "retrieval_ms": 0.0,
+      "rule_ms": 13.97,
+      "model_ms": 0.0,
+      "db_phase1_ms": 7.29,
+      "plan_ms": 0.13,
+      "db_phase3_ms": 0.0,
+      "final_verify_ms": 0.0,
+      "sdk_init_ms": 0.0,
+      "skipped_selection": false
+    },
+    {
+      "event": "request_complete",
+      "request_id": "0b00ccd6ea4345a287c2090ad14150c2",
+      "status": 200,
+      "outcome": "answered",
+      "route": "/api/v1/query",
+      "latency_ms": 7,
+      "retrieval_ms": 0.0,
+      "rule_ms": 0.0,
+      "model_ms": 0.0,
+      "db_phase1_ms": 4.0,
+      "plan_ms": 0.07,
+      "db_phase3_ms": 0.0,
+      "final_verify_ms": 0.0,
+      "sdk_init_ms": 0.0,
+      "skipped_selection": false
+    }
+  ]
+}

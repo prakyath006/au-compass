@@ -433,4 +433,6 @@ def test_inflight_query_cannot_finalize_after_freshness_expiration(simulated_tes
                 {"id": body["session_id"]},
             ).scalar_one()
     finally:
+        with engine.begin() as conn:
+            activate_release_members(conn, "local", active_rel)
         engine.dispose()

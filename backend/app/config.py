@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     provider_retries: int = 1
     embedding_batch_size: int = 8
     max_output_tokens: int = 256
+    reasoning_effort: Literal["none", "minimal", "low", "medium", "high"] | None = None
+    request_deadline_seconds: float = Field(default=12.0, ge=1.0, le=60.0)
+    planner_deadline_reserve_seconds: float = Field(default=2.0, ge=0.0, le=15.0)
     openai_api_key: SecretStr | None = None
     aws_region: str = ""
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]

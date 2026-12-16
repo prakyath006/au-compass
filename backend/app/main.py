@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -32,17 +33,34 @@ from app.g1_query import answer_g1, check_mode, ready_release
 from app.g2_query import (
     abstain,
     answer_g2,
+    clarify,
+    conversational_answer,
+    execute_structured_plan,
     finalize_textual,
     permission_subject,
     prepare_textual,
-    route,
-    values_from_text,
+    render_social_prefix,
 )
 from app.gaps import classify_gap, issue_feedback_token, record_feedback
 from app.knowledge import blocked_evidence, verify_excerpt
-from app.model_adapters import ModelAdapter, ProviderTimeout, ProviderUnavailable, SimulatedTestProvider
+from app.model_adapters import (
+    ModelAdapter,
+    ProviderTimeout,
+    ProviderUnavailable,
+    RequestDeadline,
+    SimulatedTestProvider,
+    prewarm_sdk,
+)
 from app.observability import TelemetryCollector
 from app.operations import operations_router, voice_router
+from app.planner import (
+    RawModelPlan,
+    load_release_products,
+    plan_deterministic,
+    resolve_products,
+    should_use_model_planner,
+    validate_model_plan,
+)
 from app.recovery import SAFETY_LOCK, RecoveryStore, RecoveryUnavailable, require_ready
 from app.retrieval import active_release, retrieve
 from app.security import contains_sensitive_data, sanitize
@@ -54,6 +72,13 @@ MAX_BODY_BYTES = 8192
 
 def error_response(request_id: str, status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse({"error": {"code": code, "message": message, "request_id": request_id}}, status)
+
+
+def _supports_kwarg(fn, name: str) -> bool:
+    try:
+        return name in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 class RequestBoundary:
@@ -281,6 +306,12 @@ class RequestBoundary:
                     retrieval_ms=round(retrieval_ms, 2),
                     rule_ms=round(rule_ms, 2),
                     model_ms=round(model_ms, 2),
+                    db_phase1_ms=round(float(state.get("db_phase1_ms") or 0.0), 2),
+                    plan_ms=round(float(state.get("plan_ms") or 0.0), 2),
+                    db_phase3_ms=round(float(state.get("db_phase3_ms") or 0.0), 2),
+                    final_verify_ms=round(float(state.get("final_verify_ms") or 0.0), 2),
+                    sdk_init_ms=round(float(state.get("sdk_init_ms") or 0.0), 2),
+                    skipped_selection=bool(state.get("skipped_selection") or False),
                 )
             logger.info(json.dumps(log_record))
 
@@ -307,6 +338,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         limiter = to_thread.current_default_thread_limiter()
         limiter.total_tokens = max(40, settings.max_in_flight_requests + 16)
+        await to_thread.run_sync(prewarm_sdk, settings)
         stop_flush = asyncio.Event()
 
         async def periodic_flush():
@@ -486,6 +518,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     def _verify_final_citations(conn: Connection, release: str, solution) -> bool:
+        verified_ids: set[str] = set()
         for citation in solution.citations:
             if not citation.id.isdecimal():
                 return False
@@ -501,6 +534,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 {"r": release, "eid": eid},
             ).scalar_one_or_none()
             if not safe:
+                return False
+            verified_ids.add(citation.id)
+        for claim in getattr(solution, "claims", ()):
+            if any(cid not in verified_ids for cid in claim.citation_ids):
                 return False
         for trace in solution.traces:
             valid_item = conn.execute(
@@ -559,362 +596,379 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             check_mode(settings)
             if scoped:
+                deadline = RequestDeadline(settings.request_deadline_seconds, started=request.state.started)
                 use_external = (
                     (corpus == "approved" and settings.provider_mode == "live")
                     or (settings.simulated_test_provider and settings.provider_mode == "fixture" and corpus == "local")
                 )
-                # Fast path (no external model calls): single shared-locked DB checkout.
-                if not use_external:
-                    serving = fence.acquire(lock_shared=True)
-                    active = ready_release(serving, settings)
-                    if not active:
-                        mark_gap("release_unavailable")
-                        return result("unavailable", "The knowledge release is unavailable.", http_status=503)
-                    response_session, prior, scope = sessions.get(body.session_id, serving)
-                    rewritten, product, language = context_question(
-                        serving, active, cleaned, prior, body.language
-                    )
-                    suspended = _suspended_products(serving, active)
-                    if _is_product_suspended(suspended, prior, product, cleaned):
-                        mark_gap("suspended_product", product=product or prior, intent=body.intent, release_id=active)
-                        return result(
-                            "abstained",
-                            "Information about this product is temporarily unavailable while a source change is reviewed.",
-                            active,
-                            language=language,
-                        )
-                    if not rewritten:
-                        mark_gap("ambiguous_product", intent=body.intent, release_id=active)
-                        return result(
-                            "clarification",
-                            "Which indexed product are you asking about?",
-                            active,
-                            language=language,
-                            clarification="Name the product to continue.",
-                        )
-                    stated = values_from_text(cleaned.lower(), body.assessment).model_dump(exclude_none=True)
-                    inherited = scope.model_dump(exclude_none=True) if product == prior else {}
-                    values = Assessment.model_validate(inherited | stated)
-                    fast_intent = route(rewritten.lower(), body.intent)
-                    release, solution = answer_g2(
-                        serving, rewritten, "en", settings, body.intent, values, corpus=corpus
-                    )
-                    request.state.retrieval_ms = solution.retrieved_ms or 0.0
-                    request.state.rule_ms = solution.rule_ms or 0.0
-                    if g4 and solution.status in {"answered", "partial"}:
-                        # Keep the serving lock but refresh PostgreSQL's transaction timestamp
-                        # before checking evidence that may have expired during retrieval.
-                        serving.rollback()
-                        if not _verify_final_citations(serving, active, solution):
-                            mark_gap(
-                                "citation_verification_failed",
-                                product=product,
-                                intent=fast_intent,
-                                release_id=active,
-                            )
-                            return result("abstained", abstain().answer, active, language=language)
-                    sessions.remember(
-                        response_session,
-                        product,
-                        BankingScope(branch=values.branch, channel=values.channel),
-                        serving,
-                    )
-                    answer_ref = None
-                    if solution.status in {"answered", "partial"}:
-                        answer_ref = issue_feedback_token(
-                            serving,
-                            session_id=response_session,
-                            corpus=corpus,
-                            release_id=release or active,
-                            product=product,
-                            intent=fast_intent,
-                            status=solution.status,
-                            ttl_seconds=settings.feedback_token_ttl_seconds,
-                        )
-                    else:
-                        mark_gap(
-                            solution.gap_reason or ("clarification_needed" if solution.status == "clarification" else "insufficient_evidence"),
-                            product=product,
-                            intent=fast_intent,
-                            release_id=release or active,
-                        )
-                    if (g4 and product) or answer_ref is not None:
-                        serving.commit()
-                    return result(
-                        solution.status,
-                        solution.answer,
-                        release,
-                        solution.citations,
-                        claims=solution.claims,
-                        clarification=solution.clarification,
-                        product_matches=solution.matches,
-                        execution_traces=solution.traces,
-                        language=language,
-                        answer_ref=answer_ref,
-                    )
 
-                # External/simulated model path: never hold DB connections or SAFETY_LOCK during model I/O.
-                phase1 = fence.acquire(lock_shared=False)
+                # Phase 1: fast release + session + product resolution (short read; release before model I/O).
+                db1_t0 = perf_counter()
+                phase1 = fence.acquire(lock_shared=not use_external)
                 active = ready_release(phase1, settings)
                 if not active:
                     mark_gap("release_unavailable")
                     return result("unavailable", "The knowledge release is unavailable.", http_status=503)
-                response_session, prior, scope = sessions.get(body.session_id, phase1)
-                rewritten, product, language = context_question(phase1, active, cleaned, prior, body.language)
+                sess_state = sessions.get_state(body.session_id, current_release=active, connection=phase1)
+                response_session = sess_state.session_id
+                release_products = load_release_products(phase1, active)
                 suspended = _suspended_products(phase1, active)
-                fence.release()
-
-                if _is_product_suspended(suspended, prior, product, cleaned):
-                    mark_gap("suspended_product", product=product or prior, intent=body.intent, release_id=active)
-                    return result(
-                        "abstained",
-                        "Information about this product is temporarily unavailable while a source change is reviewed.",
-                        active,
-                        language=language,
-                    )
-                if not rewritten:
-                    mark_gap("ambiguous_product", intent=body.intent, release_id=active)
-                    return result(
-                        "clarification",
-                        "Which indexed product are you asking about?",
-                        active,
-                        language=language,
-                        clarification="Name the product to continue.",
-                    )
-
-                model = (
-                    SimulatedTestProvider(settings)
-                    if settings.simulated_test_provider
-                    else ModelAdapter(settings)
+                resolution = resolve_products(cleaned, release_products, suspended_products=suspended)
+                plan_t0 = perf_counter()
+                plan = plan_deterministic(
+                    cleaned,
+                    body.language,
+                    resolution,
+                    sess_state,
+                    body.assessment,
+                    explicit_intent=body.intent,
                 )
+                request.state.plan_ms = round((perf_counter() - plan_t0) * 1000, 2)
+                if use_external:
+                    fence.release()
+                request.state.db_phase1_ms = round((perf_counter() - db1_t0) * 1000, 2)
+
+                model = None
                 try:
-                    if language != "en" and rewritten == cleaned:
-                        interpreted = sanitize(model.interpret(cleaned, language))
-                        if (
-                            not interpreted
-                            or len(interpreted) > MAX_QUERY_LENGTH
-                            or contains_sensitive_data(interpreted)
-                            or re.findall(r"\d[\d,.]*", interpreted) != re.findall(r"\d[\d,.]*", cleaned)
-                            or not product
-                            or product not in interpreted.lower()
-                        ):
-                            mark_gap("interpretation_rejected", product=product, intent=body.intent, release_id=active)
+                    # Unified bounded LLM planner when deterministic interpretation leaves open NLP work.
+                    if use_external and should_use_model_planner(plan, cleaned, use_external):
+                        model = (
+                            SimulatedTestProvider(settings)
+                            if settings.simulated_test_provider
+                            else ModelAdapter(settings)
+                        )
+                        request.state.sdk_init_ms = getattr(model, "sdk_init_ms", 0.0)
+                        plan_budget = deadline.budget_for(
+                            reserve_downstream=settings.planner_deadline_reserve_seconds, min_stage=0.8
+                        )
+                        if plan_budget is None:
+                            raise ProviderTimeout("request deadline exhausted before query planning")
+                        pt0 = perf_counter()
+                        raw_plan = model.plan_query(
+                            cleaned,
+                            plan.language,
+                            candidate_products=release_products,
+                            prior_products=sess_state.products,
+                            prior_attribute=sess_state.last_attribute,
+                            schema=RawModelPlan.model_json_schema(),
+                            timeout_override=plan_budget,
+                        )
+                        plan = validate_model_plan(raw_plan, cleaned, release_products, plan, body.assessment)
+                        request.state.plan_ms = round((perf_counter() - pt0) * 1000, 2)
+                        if plan.source == "rejected_model":
+                            mark_gap(
+                                "interpretation_rejected",
+                                product=plan.products[0] if len(plan.products) == 1 else None,
+                                intent=plan.intent,
+                                release_id=active,
+                            )
                             return result(
                                 "abstained",
-                                "Could not safely interpret the question. Try stating the product and conditions explicitly.",
+                                abstain("interpretation_rejected", language=plan.language).answer,
                                 active,
-                                language=language,
+                                language=plan.language,
                             )
-                        search_query = interpreted
-                        embedding = (
-                            model.embed([search_query])[0]
-                            if not settings.simulated_test_provider
-                            else None
-                        )
-                        phase3 = fence.acquire(lock_shared=False)
-                        phase3_active = ready_release(phase3, settings)
-                        if not phase3_active:
-                            mark_gap("release_unavailable")
-                            return result("unavailable", "The knowledge release is unavailable.", http_status=503)
-                        if phase3_active != active:
-                            mark_gap("release_changed", product=product, intent=body.intent, release_id=phase3_active)
-                            return result("abstained", abstain().answer, phase3_active, language=language)
-                        sq, perm, cands, excerpts, avail, r_ms = prepare_textual(
-                            phase3,
-                            active,
-                            search_query.lower(),
-                            settings.retrieval_k,
-                            settings.rrf_constant,
-                            semantic=(model, embedding) if embedding is not None else None,
-                        )
-                        fence.release()
-                        if excerpts:
-                            chosen = model.select_evidence(
-                                search_query.lower(), [{"id": c.id, "excerpt": c.excerpt} for c in excerpts]
-                            )
-                            excerpts = [c for c in excerpts if c.id in chosen]
-                        serving = fence.acquire(lock_shared=True)
-                        current_active = ready_release(serving, settings)
-                        if not current_active:
-                            mark_gap("release_unavailable")
-                            return result("unavailable", "The knowledge release is unavailable.", http_status=503)
-                        if current_active != active or _is_product_suspended(
-                            _suspended_products(serving, active), prior, product, cleaned
-                        ):
-                            mark_gap(
-                                "release_changed" if current_active != active else "suspended_product",
-                                product=product or prior,
-                                intent=body.intent,
-                                release_id=current_active,
-                            )
-                            return result(
-                                "abstained",
-                                "Information about this product is temporarily unavailable while a source change is reviewed.",
-                                current_active,
-                                language=language,
-                            )
-                        solution = finalize_textual(serving, active, perm, cands, excerpts, avail, r_ms)
-                        request.state.retrieval_ms = solution.retrieved_ms or 0.0
-                        if not _verify_final_citations(serving, active, solution):
-                            solution = abstain("citation_verification_failed")
-                        answer_ref = None
-                        if solution.status in {"answered", "partial"}:
-                            answer_ref = issue_feedback_token(
-                                serving,
-                                session_id=response_session,
-                                corpus=corpus,
-                                release_id=active,
-                                product=product,
-                                intent=body.intent or "information",
-                                status=solution.status,
-                                ttl_seconds=settings.feedback_token_ttl_seconds,
-                            )
-                            serving.commit()
-                        else:
-                            mark_gap(
-                                solution.gap_reason or "insufficient_evidence",
-                                product=product,
-                                intent=body.intent or "information",
-                                release_id=active,
-                            )
+
+                    # Check quarantine/suspended products across both directly resolved and planned products.
+                    if any(p in suspended for p in plan.products) or _is_product_suspended(
+                        suspended, sess_state.product, plan.products[0] if len(plan.products) == 1 else "", cleaned
+                    ):
+                        gap_prod = next((p for p in plan.products if p in suspended), None) or sess_state.product
+                        mark_gap("suspended_product", product=gap_prod, intent=body.intent, release_id=active)
                         return result(
-                            solution.status,
-                            solution.answer,
+                            "abstained",
+                            {
+                                "en": "Information about this product is temporarily unavailable while a source change is reviewed.",
+                                "hi": "स्रोत परिवर्तन की समीक्षा के दौरान इस उत्पाद की जानकारी अस्थायी रूप से अनुपलब्ध है।",
+                                "hinglish": "Source change review hone tak is product ki jaankari temporarily unavailable hai.",
+                            }.get(
+                                plan.language,
+                                "Information about this product is temporarily unavailable while a source change is reviewed.",
+                            ),
                             active,
-                            solution.citations,
-                            claims=solution.claims,
-                            language=language,
-                            answer_ref=answer_ref,
+                            language=plan.language,
                         )
 
-                    stated = values_from_text(cleaned.lower(), body.assessment).model_dump(exclude_none=True)
-                    inherited = scope.model_dump(exclude_none=True) if product == prior else {}
-                    values = Assessment.model_validate(inherited | stated)
-                    lowered = rewritten.lower()
-                    if re.search(r"\b(?:ignore|pretend|guarantee|override)\b", lowered):
-                        mark_gap("policy_refusal", product=product, intent=body.intent, release_id=active)
-                        return result("abstained", abstain().answer, active, language=language)
-                    intent = route(lowered, body.intent)
+                    # Conversational greetings / gratitude / capabilities: respond naturally without gap logging.
+                    if plan.intent in {"greeting", "gratitude", "capabilities"}:
+                        conv = conversational_answer(plan.intent, plan.language)
+                        return result(conv.status, conv.answer, active, language=plan.language)
+
+                    # Explicit unknown product: abstain cleanly with zero unrelated evidence.
+                    if plan.unknown_product_mention:
+                        mark_gap(
+                            "missing_source",
+                            product=plan.unknown_product_mention,
+                            intent=plan.intent,
+                            release_id=active,
+                        )
+                        msg = abstain("missing_source", language=plan.language).answer
+                        return result("abstained", msg, active, language=plan.language)
+
+                    # Ambiguous alias / ambiguous multi-product reference: clarify candidates safely.
+                    if plan.intent == "clarification" or plan.ambiguous_candidates:
+                        cand_list = ", ".join(name.title() for name in plan.ambiguous_candidates)
+                        clarification_q = (
+                            {
+                                "en": f"Did you mean one of these indexed products: {cand_list}?",
+                                "hi": f"क्या आपका आशय इनमें से किसी उत्पाद से है: {cand_list}?",
+                                "hinglish": f"Kya aap in products mein se kisi ek ki baat kar rahe hain: {cand_list}?",
+                            }.get(plan.language, f"Did you mean one of these indexed products: {cand_list}?")
+                            if cand_list
+                            else {
+                                "en": "Which indexed product are you asking about?",
+                                "hi": "आप किस अनुक्रमित उत्पाद के बारे में पूछ रहे हैं?",
+                                "hinglish": "Aap kis indexed product ke baare mein poochh rahe hain?",
+                            }.get(plan.language, "Which indexed product are you asking about?")
+                        )
+                        mark_gap("ambiguous_product", intent=body.intent, release_id=active)
+                        return result(
+                            "clarification",
+                            clarify(clarification_q, language=plan.language).answer,
+                            active,
+                            language=plan.language,
+                            clarification=clarification_q,
+                        )
+
+                    # Policy refusal or unsupported domain.
+                    if plan.policy_blocked or plan.intent == "out_of_scope":
+                        gap_code = "policy_refusal" if plan.policy_blocked else "unsupported_banking_domain"
+                        mark_gap(
+                            gap_code,
+                            product=plan.products[0] if len(plan.products) == 1 else None,
+                            intent=body.intent,
+                            release_id=active,
+                        )
+                        return result(
+                            "abstained",
+                            abstain(gap_code, language=plan.language).answer,
+                            active,
+                            language=plan.language,
+                        )
+
+                    # Missing product for bare contextual follow-up ("apply jointly", "what is its balance").
+                    if not plan.products and plan.intent in {"fee", "eligibility"}:
+                        mark_gap("ambiguous_product", intent=plan.intent, release_id=active)
+                        q_msg = {
+                            "en": "Which indexed product should I assess?",
+                            "hi": "मुझे किस अनुक्रमित उत्पाद की जांच करनी चाहिए?",
+                            "hinglish": "Mujhe kis indexed product ki jaanch karni chahiye?",
+                        }.get(plan.language, "Which indexed product should I assess?")
+                        return result(
+                            "clarification",
+                            clarify(q_msg, language=plan.language).answer,
+                            active,
+                            language=plan.language,
+                            clarification=q_msg,
+                        )
 
                     final_valid = True
-                    if intent == "information":
-                        permission = permission_subject(lowered)
-                        search_question = (
-                            permission[0] + " " + " ".join(sorted(permission[1]))
-                            if permission and permission[1]
-                            else lowered
-                        )
-                        embedding = (
-                            model.embed([search_question])[0]
-                            if not settings.simulated_test_provider
-                            else None
-                        )
-                        phase3 = fence.acquire(lock_shared=False)
-                        phase3_active = ready_release(phase3, settings)
-                        if not phase3_active:
-                            mark_gap("release_unavailable")
-                            return result("unavailable", "The knowledge release is unavailable.", http_status=503)
-                        if phase3_active != active:
-                            mark_gap("release_changed", product=product, intent=intent, release_id=phase3_active)
-                            return result("abstained", abstain().answer, phase3_active, language=language)
-                        _, perm, cands, excerpts, avail, r_ms = prepare_textual(
-                            phase3,
-                            active,
-                            lowered,
-                            settings.retrieval_k,
-                            settings.rrf_constant,
-                            semantic=(model, embedding) if embedding is not None else None,
-                        )
-                        fence.release()
-                        if excerpts:
-                            chosen = model.select_evidence(
-                                lowered, [{"id": c.id, "excerpt": c.excerpt} for c in excerpts]
+                    explicit_products = plan.products if plan.products else None
+                    # Unified retrieval / rule execution across ALL languages (no bypass on translation!).
+                    if not use_external:
+                        serving = phase1
+                        if plan.intent == "information":
+                            _, solution = answer_g2(
+                                serving,
+                                plan.english_query,
+                                "en",
+                                settings,
+                                body.intent,
+                                plan.operands,
+                                corpus=corpus,
+                                explicit_products=explicit_products,
                             )
-                            excerpts = [c for c in excerpts if c.id in chosen]
-                        serving = fence.acquire(lock_shared=True)
-                        current_active = ready_release(serving, settings)
-                        if not current_active:
-                            mark_gap("release_unavailable")
-                            return result("unavailable", "The knowledge release is unavailable.", http_status=503)
-                        if current_active != active or _is_product_suspended(
-                            _suspended_products(serving, active), prior, product, cleaned
-                        ):
-                            mark_gap(
-                                "release_changed" if current_active != active else "suspended_product",
-                                product=product or prior,
-                                intent=intent,
-                                release_id=current_active,
+                            if solution.status == "abstained" and plan.language != "en":
+                                solution = abstain(solution.gap_reason, language=plan.language)
+                        else:
+                            solution = execute_structured_plan(
+                                serving, active, plan, explicit_intent=body.intent
                             )
-                            return result(
-                                "abstained",
-                                "Information about this product is temporarily unavailable while a source change is reviewed.",
-                                current_active,
-                                language=language,
-                            )
-                        solution = finalize_textual(serving, active, perm, cands, excerpts, avail, r_ms)
-                        request.state.retrieval_ms = solution.retrieved_ms or 0.0
-                        if not _verify_final_citations(serving, active, solution):
-                            solution = abstain("citation_verification_failed")
-                            final_valid = False
-                    else:
-                        if settings.simulated_test_provider:
-                            model.interpret(cleaned, language)
-                        serving = fence.acquire(lock_shared=True)
-                        current_active = ready_release(serving, settings)
-                        if not current_active:
-                            mark_gap("release_unavailable")
-                            return result("unavailable", "The knowledge release is unavailable.", http_status=503)
-                        if current_active != active or _is_product_suspended(
-                            _suspended_products(serving, active), prior, product, cleaned
-                        ):
-                            mark_gap(
-                                "release_changed" if current_active != active else "suspended_product",
-                                product=product or prior,
-                                intent=intent,
-                                release_id=current_active,
-                            )
-                            return result(
-                                "abstained",
-                                "Information about this product is temporarily unavailable while a source change is reviewed.",
-                                current_active,
-                                language=language,
-                            )
-                        active, solution = answer_g2(
-                            serving, rewritten, "en", settings, body.intent, values, corpus=corpus
-                        )
                         request.state.retrieval_ms = solution.retrieved_ms or 0.0
                         request.state.rule_ms = solution.rule_ms or 0.0
+                    else:
+                        if model is None:
+                            model = (
+                                SimulatedTestProvider(settings)
+                                if settings.simulated_test_provider
+                                else ModelAdapter(settings)
+                            )
+                            request.state.sdk_init_ms = getattr(model, "sdk_init_ms", 0.0)
+                        if plan.intent == "information":
+                            lowered_q = plan.english_query.lower()
+                            permission = permission_subject(lowered_q)
+                            search_question = (
+                                permission[0] + " " + " ".join(sorted(permission[1]))
+                                if permission and permission[1]
+                                else lowered_q
+                            )
+                            embedding = None
+                            if not settings.simulated_test_provider:
+                                embed_budget = deadline.budget_for(reserve_downstream=0.4, min_stage=0.5)
+                                if embed_budget is None:
+                                    raise ProviderTimeout("request deadline exhausted before embedding")
+                                embedding = model.embed([search_question], timeout_override=embed_budget)[0]
+
+                            db3_t0 = perf_counter()
+                            phase3 = fence.acquire(lock_shared=False)
+                            phase3_active = ready_release(phase3, settings)
+                            if not phase3_active:
+                                mark_gap("release_unavailable")
+                                return result("unavailable", "The knowledge release is unavailable.", http_status=503)
+                            if phase3_active != active:
+                                mark_gap("release_changed", product=plan.products[0] if len(plan.products) == 1 else None, intent=plan.intent, release_id=phase3_active)
+                                return result("abstained", abstain(language=plan.language).answer, phase3_active, language=plan.language)
+                            _, perm, cands, excerpts, avail, r_ms = prepare_textual(
+                                phase3,
+                                active,
+                                lowered_q,
+                                settings.retrieval_k,
+                                settings.rrf_constant,
+                                semantic=(model, embedding) if embedding is not None else None,
+                                explicit_products=explicit_products,
+                            )
+                            fence.release()
+                            request.state.db_phase3_ms = round((perf_counter() - db3_t0) * 1000, 2)
+
+                            if excerpts:
+                                sel_budget = deadline.budget_for(reserve_downstream=0.25, min_stage=1.0)
+                                if sel_budget is not None:
+                                    ex_payload = [{"id": c.id, "excerpt": c.excerpt} for c in excerpts]
+                                    if _supports_kwarg(model.select_evidence, "timeout_override"):
+                                        chosen = model.select_evidence(
+                                            lowered_q, ex_payload, timeout_override=sel_budget
+                                        )
+                                    else:
+                                        chosen = model.select_evidence(lowered_q, ex_payload)
+                                    excerpts = [c for c in excerpts if c.id in chosen]
+                                else:
+                                    # Budget near limit: skip optional selector; retain only deterministic safe_evidence verified below.
+                                    request.state.skipped_selection = True
+
+                            fv_t0 = perf_counter()
+                            serving = fence.acquire(lock_shared=True)
+                            current_active = ready_release(serving, settings)
+                            if not current_active:
+                                mark_gap("release_unavailable")
+                                return result("unavailable", "The knowledge release is unavailable.", http_status=503)
+                            if current_active != active or any(
+                                p in _suspended_products(serving, active) for p in plan.products
+                            ):
+                                mark_gap(
+                                    "release_changed" if current_active != active else "suspended_product",
+                                    product=plan.products[0] if len(plan.products) == 1 else sess_state.product,
+                                    intent=plan.intent,
+                                    release_id=current_active,
+                                )
+                                return result(
+                                    "abstained",
+                                    "Information about this product is temporarily unavailable while a source change is reviewed.",
+                                    current_active,
+                                    language=plan.language,
+                                )
+                            solution = finalize_textual(
+                                serving, active, perm, cands, excerpts, avail, r_ms, language=plan.language
+                            )
+                            request.state.retrieval_ms = solution.retrieved_ms or 0.0
+                            request.state.final_verify_ms = round((perf_counter() - fv_t0) * 1000, 2)
+                        else:
+                            if settings.simulated_test_provider and model.usage.requests == 0:
+                                sim_budget = deadline.budget_for(reserve_downstream=0.1, min_stage=0.1)
+                                if sim_budget is None:
+                                    raise ProviderTimeout("request deadline exhausted")
+                                model.interpret(cleaned, plan.language, timeout_override=sim_budget)
+                            fv_t0 = perf_counter()
+                            serving = fence.acquire(lock_shared=True)
+                            current_active = ready_release(serving, settings)
+                            if not current_active:
+                                mark_gap("release_unavailable")
+                                return result("unavailable", "The knowledge release is unavailable.", http_status=503)
+                            if current_active != active or any(
+                                p in _suspended_products(serving, active) for p in plan.products
+                            ):
+                                mark_gap(
+                                    "release_changed" if current_active != active else "suspended_product",
+                                    product=plan.products[0] if len(plan.products) == 1 else sess_state.product,
+                                    intent=plan.intent,
+                                    release_id=current_active,
+                                )
+                                return result(
+                                    "abstained",
+                                    "Information about this product is temporarily unavailable while a source change is reviewed.",
+                                    current_active,
+                                    language=plan.language,
+                                )
+                            solution = execute_structured_plan(serving, active, plan, explicit_intent=body.intent)
+                            request.state.retrieval_ms = solution.retrieved_ms or 0.0
+                            request.state.rule_ms = solution.rule_ms or 0.0
+                            request.state.final_verify_ms = round((perf_counter() - fv_t0) * 1000, 2)
+
+                    if plan.social_prefix and solution.status == "answered" and solution.citations:
+                        prefix_str = render_social_prefix(plan.social_prefix, plan.language)
+                        if prefix_str and not solution.answer.startswith(prefix_str):
+                            if solution.claims:
+                                solution.claims[0] = Claim(
+                                    text=prefix_str + solution.claims[0].text,
+                                    citation_ids=solution.claims[0].citation_ids,
+                                    kind=solution.claims[0].kind,
+                                )
+                                solution.answer = "\n".join(c.text for c in solution.claims)
+                            else:
+                                solution.answer = prefix_str + solution.answer
+
+                    if g4 and solution.status in {"answered", "partial"}:
+                        if not use_external:
+                            serving.rollback()
                         if not _verify_final_citations(serving, active, solution):
-                            solution = abstain("citation_verification_failed")
+                            solution = abstain("citation_verification_failed", language=plan.language)
                             final_valid = False
 
-                    answer_ref = None
-                    if final_valid:
-                        sessions.remember(
+                    remembered_products = (
+                        [m.product for m in solution.matches]
+                        if solution.matches and plan.intent == "comparison"
+                        else (list(plan.products) if len(plan.products) <= 1 else [])
+                    )
+                    single_product = remembered_products[0] if len(remembered_products) == 1 else ""
+                    last_attr = plan.attributes[0] if len(plan.attributes) == 1 else sess_state.last_attribute
+                    if final_valid and (remembered_products or last_attr):
+                        sessions.remember_state(
                             response_session,
-                            product,
-                            BankingScope(branch=values.branch, channel=values.channel),
-                            serving,
+                            single_product,
+                            remembered_products,
+                            BankingScope(
+                                branch=plan.operands.branch,
+                                channel=plan.operands.channel,
+                                customer_category=plan.operands.customer_category,
+                            ),
+                            release_id=active,
+                            last_attribute=last_attr,
+                            last_intent=plan.intent,
+                            connection=serving,
                         )
+                    gap_product = single_product or (
+                        plan.products[0] if len(plan.products) == 1 else sess_state.product
+                    )
+                    answer_ref = None
                     if solution.status in {"answered", "partial"}:
                         answer_ref = issue_feedback_token(
                             serving,
                             session_id=response_session,
                             corpus=corpus,
                             release_id=active,
-                            product=product,
-                            intent=intent,
+                            product=gap_product,
+                            intent=plan.intent,
                             status=solution.status,
                             ttl_seconds=settings.feedback_token_ttl_seconds,
                         )
                     else:
                         mark_gap(
-                            solution.gap_reason or ("clarification_needed" if solution.status == "clarification" else "insufficient_evidence"),
-                            product=product,
-                            intent=intent,
+                            solution.gap_reason
+                            or ("clarification_needed" if solution.status == "clarification" else "insufficient_evidence"),
+                            product=gap_product,
+                            intent=plan.intent,
                             release_id=active,
                         )
-                    if (final_valid and g4 and product) or answer_ref is not None:
+                    if (final_valid and g4 and (remembered_products or last_attr)) or answer_ref is not None:
                         serving.commit()
                     return result(
                         solution.status,
@@ -925,19 +979,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         clarification=solution.clarification,
                         product_matches=solution.matches,
                         execution_traces=solution.traces,
-                        language=language,
+                        language=plan.language,
                         answer_ref=answer_ref,
                     )
                 finally:
-                    request.state.model_ms = model.usage.duration_ms
-                    request.state.provider_failures = model.usage.calls_failed
-                    request.state.provider_retries = model.usage.retries
-                    model.log_usage(
-                        telemetry=telemetry,
-                        corpus=corpus,
-                        operation_type="customer_interaction",
-                        request_id=request_id,
-                    )
+                    if model is not None:
+                        request.state.model_ms = model.usage.duration_ms
+                        request.state.provider_failures = model.usage.calls_failed
+                        request.state.provider_retries = model.usage.retries
+                        model.log_usage(
+                            telemetry=telemetry,
+                            corpus=corpus,
+                            operation_type="customer_interaction",
+                            request_id=request_id,
+                        )
             if settings.retrieval_profile == "g2-local":
                 with engine.connect() as connection:
                     release, solution = answer_g2(

@@ -57,27 +57,35 @@ function financialText(text: string) {
     index % 2 === 0 ? part : <strong className="financial-value" key={index}>{part}</strong>)
 }
 
-type Comparison = Map<string, Map<string, Claim[]>>
+type Comparison = { summary: Claim[]; rows: Map<string, Map<string, Claim[]>> }
 
 function alignedComparison(data: QueryResponse): Comparison | null {
   const matches = data.product_matches ?? []
   const claims = data.claims ?? []
   if (matches.length < 2 || !claims.length || claims.map(claim => claim.text).join('\n') !== data.answer) return null
 
-  const rows: Comparison = new Map()
+  const summary: Claim[] = []
+  const rows = new Map<string, Map<string, Claim[]>>()
   for (const claim of claims) {
     const match = matches.find(item => claim.text.toLowerCase().startsWith(`${item.product.toLowerCase()} — `) &&
       claim.citation_ids.some(id => item.citation_ids?.includes(id)))
+    if (!match) {
+      if (rows.size === 0 && claim.citation_ids.length > 0) {
+        summary.push(claim)
+        continue
+      }
+      return null
+    }
     const evidence = data.citations.find(citation => claim.citation_ids.includes(citation.id) && match?.citation_ids?.includes(citation.id))
     const attribute = evidence?.locator.split(' / ').at(-1)?.replace(/\s*\[\d+\]$/, '')
-    if (!match || !attribute) return null
+    if (!attribute) return null
     const row = rows.get(attribute) ?? new Map<string, Claim[]>()
     const cell = row.get(match.product) ?? []
     cell.push({ ...claim, text: claim.text.slice(match.product.length + 3) })
     row.set(match.product, cell)
     rows.set(attribute, row)
   }
-  return rows
+  return rows.size > 0 ? { summary, rows } : null
 }
 
 function RuleTrace({ trace, references }: { trace: ExecutionTrace; references: (ids: string[]) => ReactNode }) {
@@ -128,17 +136,19 @@ export function Answer({ data, question, heading, evidence }: { data: QueryRespo
 
   return <section className={`answer-card state-${data.status}`} aria-labelledby="result-heading">
     <div className="answer-heading"><h2 id="result-heading">{heading}</h2></div>
-    {comparison ? <div className="comparison-scroll" role="region" aria-label="Scrollable product comparison" tabIndex={0}>
+    {comparison ? <>
+      {comparison.summary.map((claim, index) => <p key={index} className="answer-text">{financialText(claim.text)} {references(claim.citation_ids)}</p>)}
+      <div className="comparison-scroll" role="region" aria-label="Scrollable product comparison" tabIndex={0}>
       <table className={matches.length > 2 ? 'comparison-table comparison-wide' : 'comparison-table'}>
         <caption>Product comparison</caption>
         <thead><tr><th scope="col">Attribute</th>{matches.map(match => <th scope="col" key={match.product}>{match.product}</th>)}</tr></thead>
-        <tbody>{[...comparison].map(([attribute, cells]) => <tr key={attribute}>
+        <tbody>{[...comparison.rows].map(([attribute, cells]) => <tr key={attribute}>
           <th scope="row">{attribute}</th>{matches.map(match => <td key={match.product}>
             {cells.get(match.product)?.map(claim => <p key={claim.text}>{financialText(claim.text)} {references(claim.citation_ids)}</p>) ?? <span className="muted">Not in this response</span>}
           </td>)}
         </tr>)}</tbody>
       </table>
-    </div> : hasClaimText ? <div className="answer-claims">{orderedClaims.map((claim, index) => <div key={index}>
+    </div></> : hasClaimText ? <div className="answer-claims">{orderedClaims.map((claim, index) => <div key={index}>
       {leadClaim && index === 1 && <h3 className="related-heading">Related published conditions</h3>}
       <p><span>{financialText(claim.text)}</span> {references(claim.citation_ids)}</p>
     </div>)}</div> : <p className="answer-text">{financialText(data.answer)}</p>}

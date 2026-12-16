@@ -325,9 +325,9 @@ Follow the [Mumbai rehearsal plan](deployment/aws/README.md) with the supplied I
 
 ## 8. Post-consolidation operational gates (G4B / live activation checklist)
 
-On the consolidated `feature/final-integration` release candidate, execute these operational checks during G4B live cutover:
+On the consolidated `feature/conversational-intelligence` release candidate, execute these operational checks during G4B live cutover:
 
-1. Confirm PostgreSQL migrates to `0008_recovery_fence`. Verify the `approved_safety_checkpoint`, `answer_feedback_tokens`, and `answer_feedback_events` tables.
+1. Confirm PostgreSQL migrates cleanly to `0010_conversational_context` (including `0008_recovery_fence` and `0009_provider_usage`). Verify the `approved_safety_checkpoint`, `answer_feedback_tokens`, `answer_feedback_events`, and `customer_sessions` conversational columns (`active_products`, `release_id`, `last_attribute`, `last_intent`).
 2. **Operation-typed model usage & spend accounting**: Tag live compilation/embedding runs explicitly (`--operation initial_ingestion` during initial corpus build and `--operation incremental_refresh` for scheduled delta runs). Monitor cumulative cost and completeness via `GET /api/v1/admin/status` (`model_usage` -> `spending_completeness`, `unavailable_usage_calls`, `dropped_usage_events`, `unpriced_provider_groups`).
 3. **Operational health & alerts**: Verify `GET /api/v1/admin/alerts` alongside `GET /api/v1/admin/status` (`corpus_health`, `worker_health`, `crawl_failures` broken down by HTTP `403`/`429`, and bounded-buffer `telemetry_incomplete` alerts).
 4. **Approved-corpus gap and feedback separation**: Inspect customer feedback and genuine knowledge gaps isolated from fixture tests using `GET /api/v1/admin/gaps?corpus=approved` and `GET /api/v1/admin/feedback?corpus=approved`.

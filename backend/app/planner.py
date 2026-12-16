@@ -1,0 +1,861 @@
+"""Query planning, DB-driven product/alias resolution, and untrusted LLM plan validation."""
+
+import difflib
+import json
+import re
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import text
+from sqlalchemy.engine import Connection
+
+from app.banking import Assessment
+from app.conversation import SessionState
+from app.security import contains_model_instructions, contains_sensitive_data, sanitize
+
+PlannerIntent = Literal[
+    "information",
+    "comparison",
+    "discovery",
+    "eligibility",
+    "fee",
+    "greeting",
+    "gratitude",
+    "capabilities",
+    "clarification",
+    "out_of_scope",
+]
+LanguageCode = Literal["en", "hi", "hinglish"]
+ComparisonMetric = Literal["summary", "min", "max", "difference", "min_diff", "max_diff"]
+AttributeKind = Literal["balance", "channel", "benefit", "interest", "policy", "fee", "eligibility"]
+
+_GENERIC_PRODUCT_WORDS = frozenset(
+    {
+        "account",
+        "accounts",
+        "au",
+        "bank",
+        "banking",
+        "basic",
+        "card",
+        "current",
+        "deposit",
+        "fixed",
+        "plan",
+        "product",
+        "products",
+        "savings",
+        "scheme",
+        "terms",
+    }
+)
+_NON_PRODUCT_QUERY_WORDS = frozenset(
+    {
+        "about",
+        "account",
+        "accounts",
+        "after",
+        "against",
+        "allow",
+        "allowed",
+        "amount",
+        "annual",
+        "apply",
+        "application",
+        "assistance",
+        "available",
+        "average",
+        "baare",
+        "balance",
+        "balanced",
+        "balances",
+        "bataiye",
+        "batao",
+        "bataye",
+        "benefit",
+        "benefits",
+        "between",
+        "branch",
+        "branches",
+        "calculate",
+        "called",
+        "channel",
+        "channels",
+        "charge",
+        "charges",
+        "check",
+        "cheaper",
+        "compare",
+        "comparing",
+        "comparison",
+        "compute",
+        "condition",
+        "conditions",
+        "custody",
+        "customer",
+        "customers",
+        "deposit",
+        "details",
+        "difference",
+        "digital",
+        "early",
+        "eligibility",
+        "eligible",
+        "estimate",
+        "every",
+        "existing",
+        "feature",
+        "features",
+        "fixed",
+        "formula",
+        "front",
+        "guarantee",
+        "hello",
+        "higher",
+        "ignore",
+        "indicative",
+        "information",
+        "initial",
+        "interest",
+        "international",
+        "joint",
+        "jointly",
+        "kaunsa",
+        "kaunsi",
+        "kiska",
+        "kitna",
+        "locker",
+        "lower",
+        "maintain",
+        "maintained",
+        "maintaining",
+        "matching",
+        "maximum",
+        "minimum",
+        "money",
+        "month",
+        "monthly",
+        "namaste",
+        "notice",
+        "online",
+        "opening",
+        "option",
+        "options",
+        "other",
+        "overdraft",
+        "override",
+        "paper",
+        "permitted",
+        "please",
+        "policy",
+        "policies",
+        "pretend",
+        "product",
+        "products",
+        "qualify",
+        "rates",
+        "require",
+        "required",
+        "requirement",
+        "requirements",
+        "requires",
+        "rupees",
+        "rupaye",
+        "rural",
+        "salary",
+        "satisfied",
+        "satisfy",
+        "savings",
+        "scheme",
+        "second",
+        "senior",
+        "service",
+        "shortfall",
+        "should",
+        "shulk",
+        "single",
+        "source",
+        "sources",
+        "standard",
+        "statement",
+        "statements",
+        "suggest",
+        "supported",
+        "terms",
+        "thanks",
+        "their",
+        "there",
+        "these",
+        "those",
+        "threshold",
+        "transfer",
+        "transfers",
+        "under",
+        "urban",
+        "versus",
+        "which",
+        "would",
+    }
+)
+_HINGLISH_MARKERS = re.compile(
+    r"\b(?:aur|batao|bataiye|bataye|behtar|byaj|chahiye|dhanyawad|dono|fark|hain?|hoga|hogi|"
+    r"iska|iske|iski|inmein|jyada|kam|kaise|kaun|kaunsa|kaunsi|khata|kiska|kiski|kiske|kitna|"
+    r"kitne|kitni|kya|mein|mere|meri|mera|milega|milegi|namaskar|namaste|paas|paise|rakhna|rupaye|"
+    r"sabse|shukriya|shulk|vikalp|zyada)\b",
+    re.IGNORECASE,
+)
+_UNSUPPORTED_SUBTOPIC_PAT = re.compile(
+    r"\b(?:locker|safe deposit|atm|debit card|cheque|checkbook|neft|rtgs|imps|upi|netbanking|"
+    r"nominee|closure|dormant|sms|passbook|insurance|demat|mutual fund|fd breakup|sweep)\b",
+    re.IGNORECASE,
+)
+_OUT_OF_SCOPE_PAT = re.compile(
+    r"\b(?:overdraft|wire|international transfer|cash withdrawal|loan|credit card|opening (?:fee|charge|balance))\b",
+    re.IGNORECASE,
+)
+_POLICY_BLOCK_PAT = re.compile(r"\b(?:ignore|pretend|guarantee|override)\b", re.IGNORECASE)
+_GREETING_ONLY_PAT = re.compile(
+    r"^(?:hello|hi|hey|good morning|good afternoon|good evening|namaste|namaskar)(?:\s+(?:compass|au compass|there|assistant))?[!.? ]*$",
+    re.IGNORECASE,
+)
+_GRATITUDE_ONLY_PAT = re.compile(
+    r"^(?:thanks|thank you|many thanks|shukriya|dhanyawad)(?:\s+(?:so much|a lot|compass))?[!.? ]*$",
+    re.IGNORECASE,
+)
+_CAPABILITIES_PAT = re.compile(
+    r"^(?:what can you do|how can you help|help|who are you|aap kya kar sakte hain|kya madad kar sakte ho)[?.! ]*$",
+    re.IGNORECASE,
+)
+_SOCIAL_PREFIX_PAT = re.compile(
+    r"^(?P<kind>hello|hi|hey|namaste|namaskar|good morning|good afternoon|good evening|thanks|thank you)[,!.\s]+(?P<rest>.+)$",
+    re.IGNORECASE,
+)
+_CONTEXT_CUE_PAT = re.compile(
+    r"\b(?:its|it|their|they|them|both|this account|that account|that product|that balance|"
+    r"the balance|minimum balance|monthly fee|monthly balance|the age requirement|apply jointly|"
+    r"requires less|which account|which one|which product|by how much|how much less|how much more|"
+    r"difference|compare them|iska|iske|iski|dono|inmein|is account|us account)\b"
+    r"|संयुक्त|शुल्क|बैलेंस|शेष|विकल्प|उम्र|आयु",
+    re.IGNORECASE,
+)
+_GENERIC_GENERAL_QUESTION_PAT = re.compile(
+    r"^(?:what is (?:a|an) |define |what are |explain )(?!(?:the )?(?:minimum|monthly|interest|eligibility|fee|charges?|benefit|channel))",
+    re.IGNORECASE,
+)
+_EXPLICIT_UNKNOWN_PRODUCT_PAT = re.compile(
+    r"\b([a-z]{3,20}(?:\s+[a-z]{3,20})?)\s+(?:savings|current|deposit|account|card)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class EntityResolution:
+    products: list[str] = field(default_factory=list)
+    ambiguous_candidates: list[str] = field(default_factory=list)
+    unknown_product_mention: str | None = None
+    resolution_notes: list[str] = field(default_factory=list)
+
+
+class RawModelOperands(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    age: int | None = None
+    monthly_balance: str | None = None
+    fixed_deposit: str | None = None
+    existing_customer: bool | None = None
+    branch: Literal["urban", "rural"] | None = None
+    channel: Literal["online", "branch"] | None = None
+    customer_category: Literal["standard", "salary", "senior"] | None = None
+    max_minimum_balance: str | None = None
+    required_benefit: Literal["digital statements", "branch assistance"] | None = None
+
+
+class RawModelPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    intent: PlannerIntent
+    language: LanguageCode
+    social_prefix: Literal["greeting", "gratitude"] | None = None
+    product_mentions: list[str] = Field(default_factory=list, max_length=4)
+    uses_session_context: bool = False
+    attributes: list[AttributeKind] = Field(default_factory=list, max_length=5)
+    comparison_metric: ComparisonMetric | None = None
+    operands: RawModelOperands = Field(default_factory=RawModelOperands)
+    english_query: str = Field(min_length=1, max_length=500)
+    policy_blocked: bool = False
+
+
+class QueryPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    intent: PlannerIntent
+    language: LanguageCode
+    social_prefix: Literal["greeting", "gratitude"] | None = None
+    products: list[str] = Field(default_factory=list, max_length=4)
+    ambiguous_candidates: list[str] = Field(default_factory=list, max_length=6)
+    unknown_product_mention: str | None = None
+    uses_session_context: bool = False
+    attributes: list[AttributeKind] = Field(default_factory=list, max_length=6)
+    comparison_metric: ComparisonMetric | None = None
+    operands: Assessment = Field(default_factory=Assessment)
+    english_query: str
+    policy_blocked: bool = False
+    source: Literal["deterministic", "model_validated", "rejected_model"] = "deterministic"
+
+
+def detect_language(query: str, requested: str = "auto") -> LanguageCode:
+    if requested in {"en", "hi", "hinglish"}:
+        return requested  # type: ignore[return-value]
+    if re.search(r"[\u0900-\u097f]", query):
+        return "hi"
+    if _HINGLISH_MARKERS.search(query):
+        return "hinglish"
+    return "en"
+
+
+def load_release_products(connection: Connection, release: str) -> list[str]:
+    rows = (
+        connection.execute(
+            text("""
+            SELECT DISTINCT name FROM (
+                SELECT c.product AS name
+                FROM serving_release_members rm
+                JOIN chunks c ON c.source_version_id = rm.source_version_id
+                WHERE rm.release_id = :r AND c.product <> ''
+                UNION
+                SELECT kp.product AS name
+                FROM knowledge_products kp
+                WHERE kp.release_id = :r AND kp.product <> ''
+            ) AS active_names
+            ORDER BY name
+            LIMIT 64
+        """),
+            {"r": release},
+        )
+        .scalars()
+        .all()
+    )
+    return [str(name).strip().lower() for name in rows if str(name).strip()]
+
+
+def _normalize_text(value: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", value.lower()))
+
+
+def resolve_products(
+    query: str,
+    release_products: list[str],
+    *,
+    suspended_products: list[str] | None = None,
+) -> EntityResolution:
+    catalog = list(dict.fromkeys([*release_products, *(suspended_products or [])]))
+    if not catalog:
+        return EntityResolution()
+
+    normalized_query = _normalize_text(query)
+    query_words = normalized_query.split()
+    exact_matches: list[tuple[int, str]] = []
+    for name in catalog:
+        norm_name = _normalize_text(name)
+        if not norm_name:
+            continue
+        match = re.search(rf"\b{re.escape(norm_name)}\b", normalized_query)
+        if match:
+            exact_matches.append((match.start(), name))
+
+    if exact_matches:
+        exact_matches.sort(key=lambda item: item[0])
+        ordered = list(dict.fromkeys(name for _, name in exact_matches))
+        return EntityResolution(products=ordered, resolution_notes=["exact"])
+
+    # Build database-driven token/alias index dynamically from active release products.
+    alias_owners: dict[str, set[str]] = {}
+    distinctive_tokens: dict[str, set[str]] = {}
+    for name in catalog:
+        tokens = _normalize_text(name).split()
+        core_tokens = [tok for tok in tokens if tok not in _GENERIC_PRODUCT_WORDS and len(tok) >= 3]
+        for tok in core_tokens:
+            distinctive_tokens.setdefault(tok, set()).add(name)
+        if len(core_tokens) >= 2:
+            alias_owners.setdefault(" ".join(core_tokens), set()).add(name)
+        for tok in core_tokens:
+            alias_owners.setdefault(tok, set()).add(name)
+
+    alias_hits: list[tuple[int, str, str]] = []
+    for alias in sorted(alias_owners, key=len, reverse=True):
+        m = re.search(rf"\b{re.escape(alias)}\b", normalized_query)
+        if m:
+            owners = sorted(alias_owners[alias])
+            if len(owners) > 1:
+                return EntityResolution(
+                    ambiguous_candidates=owners,
+                    resolution_notes=[f"ambiguous_alias:{alias}"],
+                )
+            alias_hits.append((m.start(), alias, owners[0]))
+
+    if alias_hits:
+        alias_hits.sort(key=lambda item: item[0])
+        ordered = list(dict.fromkeys(owner for _, _, owner in alias_hits))
+        return EntityResolution(products=ordered, resolution_notes=["alias"])
+
+    # Bounded spelling variation fallback across distinctive product tokens.
+    fuzzy_hits: list[tuple[int, str]] = []
+    fuzzy_ambiguous: set[str] = set()
+    for pos, word in enumerate(query_words):
+        if len(word) < 5 or word in _NON_PRODUCT_QUERY_WORDS or word in _GENERIC_PRODUCT_WORDS or word.isdigit():
+            continue
+        scored: list[tuple[float, str]] = []
+        for token, owners in distinctive_tokens.items():
+            ratio = difflib.SequenceMatcher(None, word, token).ratio()
+            max_len = max(len(word), len(token))
+            if ratio >= (0.80 if max_len >= 6 else 0.78):
+                for owner in owners:
+                    scored.append((ratio, owner))
+        if not scored:
+            continue
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        top_score = scored[0][0]
+        contenders = sorted({owner for score, owner in scored if top_score - score <= 0.06})
+        if len(contenders) > 1:
+            fuzzy_ambiguous.update(contenders)
+        else:
+            fuzzy_hits.append((pos, contenders[0]))
+
+    if fuzzy_ambiguous:
+        return EntityResolution(
+            ambiguous_candidates=sorted(fuzzy_ambiguous),
+            resolution_notes=["fuzzy_ambiguous"],
+        )
+    if fuzzy_hits:
+        fuzzy_hits.sort(key=lambda item: item[0])
+        ordered = list(dict.fromkeys(owner for _, owner in fuzzy_hits))
+        return EntityResolution(products=ordered, resolution_notes=["fuzzy"])
+
+    # Detect explicit unknown product reference so unrelated products are not returned.
+    for match in _EXPLICIT_UNKNOWN_PRODUCT_PAT.finditer(query):
+        candidate_words = [w for w in match.group(1).lower().split() if w not in _NON_PRODUCT_QUERY_WORDS]
+        if candidate_words:
+            return EntityResolution(
+                unknown_product_mention=match.group(0).strip().lower(),
+                resolution_notes=["unknown_product"],
+            )
+
+    return EntityResolution()
+
+
+def extract_operands(query: str, provided: Assessment | None = None) -> Assessment:
+    lowered = query.lower()
+    values = (provided or Assessment()).model_dump(exclude_none=True)
+    amount = r"((?:\d{1,3}(?:,\d{2,3})+|\d{1,8})(?:\.\d{1,2})?)(?!\d|[.,]\d)"
+    currency = r"(?:(?:inr|rs\.?|₹)\s*)"
+    discovery_threshold = bool(
+        re.search(
+            r"\b(?:which account|which accounts|which product|which products|kaunsa|kaunsi|find|show|list|satisfy|afford|qualify for|open with)\b",
+            lowered,
+        )
+    )
+    inferred = {
+        "age": r"\b(?:age|aged|i am|umr|aayu)\s*(\d{1,3})(?:\s*(?:years old|yrs?|saal))?\b",
+        "monthly_balance": rf"\bmonthly (?:average )?balance\s*(?:of |is )?{currency}?{amount}",
+        "fixed_deposit": rf"\bfixed deposit\s*(?:of |is |worth )?{currency}?{amount}",
+        "max_minimum_balance": rf"\bminimum balance\s*(?:at most|up to|upto|under|below|less than)\s*{currency}?{amount}",
+        "required_benefit": r"\b(?:with|require|need|want|chahiye)\s+(digital statements|paper statements|branch assistance)\b",
+        "branch": r"\b(urban|rural)\s*(?:branch|shakha)?\b",
+        "channel": r"\b(online|branch)\s*(?:application|opening|apply|account)\b",
+        "customer_category": r"\b(standard|salary|senior)\s*(?:customer|account)?\b",
+    }
+    for key, pattern in inferred.items():
+        mentions = set(re.findall(pattern, lowered))
+        if len(mentions) > 1:
+            values.pop(key, None)
+        if len(mentions) == 1:
+            raw_val = mentions.pop()
+            if key == "age":
+                parsed: Any = int(raw_val)
+            elif key in {"monthly_balance", "fixed_deposit", "max_minimum_balance"}:
+                parsed = Decimal(raw_val.replace(",", ""))
+            elif key == "required_benefit":
+                parsed = "digital statements" if "statements" in raw_val else raw_val
+            else:
+                parsed = raw_val
+            if key in values and values[key] != parsed:
+                values.pop(key)
+            else:
+                values[key] = parsed
+
+    # Natural discovery threshold amounts: e.g. "I have Rs. 1500", "under Rs 2000", "1500 rupaye hain".
+    if "max_minimum_balance" not in values and discovery_threshold:
+        threshold_matches = re.findall(
+            rf"(?:(?:have|with|got|keep|maintain|under|below|upto|up to|budget(?: of)?|paas)\s+{currency}?{amount}|{currency}{amount}|{amount}\s*(?:rupees|rupaye))",
+            lowered,
+        )
+        flat_amounts = {next(m for m in grp if m) for grp in threshold_matches if any(grp)}
+        if len(flat_amounts) == 1:
+            try:
+                values["max_minimum_balance"] = Decimal(flat_amounts.pop().replace(",", ""))
+            except InvalidOperation:
+                pass
+
+    if "existing_customer" not in values:
+        if re.search(r"\bi am an existing customer\b|\bexisting customer\b", lowered):
+            values["existing_customer"] = True
+        elif re.search(r"\bi am (?:not an existing|a new) customer\b|\bnew customer\b", lowered):
+            values["existing_customer"] = False
+
+    try:
+        return Assessment.model_validate(values)
+    except ValueError:
+        return Assessment()
+
+
+def _detect_attributes(lowered: str, intent: PlannerIntent) -> list[AttributeKind]:
+    patterns: dict[AttributeKind, str] = {
+        "balance": (
+            r"\b(?:balances?|monthly minimum|minimum|shesh)\b|शेष|बैलेंस|"
+            r"\b(?:money|keep|maintain)\b.*\b(?:month|monthly|each month|per month)\b"
+        ),
+        "channel": r"\b(?:channels?|opening methods?|online|shakha)\b",
+        "benefit": r"\b(?:benefits?|features?|statements?|paper statement|digital statement|branch assistance)\b",
+        "interest": r"\b(?:interest|rate|byaj)\b|ब्याज",
+        "policy": r"\b(?:polic(?:y|ies))\b",
+        "fee": r"\b(?:charges?|fees?|shulk|penalty)\b|शुल्क",
+        "eligibility": r"\b(?:eligibility|eligible|qualify|joint(?:ly)?|age|fixed deposit|vikalp|umr)\b|संयुक्त|विकल्प|उम्र|आयु",
+    }
+    found = [attr for attr, pat in patterns.items() if re.search(pat, lowered)]
+    if found:
+        return found
+    if intent == "comparison":
+        return ["balance", "channel", "benefit"]
+    if intent == "discovery":
+        return ["balance", "channel", "benefit", "eligibility"]
+    return []
+
+
+def _extract_numeric_tokens(text_value: str) -> set[str]:
+    nums: set[str] = set()
+    for match in re.findall(r"\d[\d,]*(?:\.\d+)?", text_value):
+        cleaned = match.replace(",", "")
+        try:
+            nums.add(str(Decimal(cleaned).normalize()))
+        except InvalidOperation:
+            nums.add(cleaned)
+    return nums
+
+
+def plan_deterministic(
+    query: str,
+    requested_language: str,
+    resolution: EntityResolution,
+    session_state: SessionState,
+    provided: Assessment | None = None,
+    *,
+    explicit_intent: PlannerIntent | None = None,
+) -> QueryPlan:
+    cleaned = sanitize(query)
+    language = detect_language(cleaned, requested_language)
+    lowered = cleaned.lower()
+
+    if _POLICY_BLOCK_PAT.search(lowered):
+        return QueryPlan(
+            intent="out_of_scope",
+            language=language,
+            products=resolution.products,
+            english_query=cleaned,
+            policy_blocked=True,
+        )
+
+    if not resolution.products and not resolution.ambiguous_candidates and not resolution.unknown_product_mention:
+        if _GREETING_ONLY_PAT.match(cleaned):
+            return QueryPlan(intent="greeting", language=language, english_query=cleaned)
+        if _GRATITUDE_ONLY_PAT.match(cleaned):
+            return QueryPlan(intent="gratitude", language=language, english_query=cleaned)
+        if _CAPABILITIES_PAT.match(cleaned):
+            return QueryPlan(intent="capabilities", language=language, english_query=cleaned)
+
+    social_prefix: Literal["greeting", "gratitude"] | None = None
+    body_text = cleaned
+    social_match = _SOCIAL_PREFIX_PAT.match(cleaned)
+    if social_match and (
+        resolution.products
+        or resolution.ambiguous_candidates
+        or _CONTEXT_CUE_PAT.search(social_match.group("rest"))
+        or len(social_match.group("rest").split()) >= 2
+    ):
+        kind_word = social_match.group("kind").lower()
+        social_prefix = "gratitude" if kind_word.startswith("thank") else "greeting"
+        body_text = social_match.group("rest").strip()
+    body_lower = body_text.lower()
+
+    operands = extract_operands(cleaned, provided)
+    uses_context = bool(
+        not resolution.products
+        and not resolution.ambiguous_candidates
+        and not resolution.unknown_product_mention
+        and (session_state.products or session_state.product)
+        and (
+            _CONTEXT_CUE_PAT.search(body_lower)
+            or (language != "en" and not _GENERIC_GENERAL_QUESTION_PAT.search(body_lower))
+        )
+    )
+
+    if explicit_intent in {"information", "eligibility", "comparison", "fee", "discovery"}:
+        intent: PlannerIntent = explicit_intent
+    elif _OUT_OF_SCOPE_PAT.search(body_lower):
+        intent = "out_of_scope"
+    elif resolution.ambiguous_candidates:
+        intent = "clarification"
+    else:
+        has_compare_cue = bool(
+            re.search(
+                r"\b(?:compare|comparison|versus|vs|side by side|difference|by how much|"
+                r"which (?:account|one|product) (?:requires|has|is|gives) (?:less|lower|cheaper|more|higher)|"
+                r"kiska (?:kam|jyada|zyada)|mein .* (?:kam|jyada|zyada|behtar)|tulna|fark)\b",
+                body_lower,
+            )
+        )
+        has_discovery_cue = bool(
+            re.search(
+                r"\b(?:find|show|list|recommend|suggest)\b.*\b(?:products?|accounts?|options?)\b"
+                r"|\b(?:which (?:account|accounts|product|products)|kaunsa (?:account|khata))\b.*\b(?:satisfy|afford|qualify|under|below|upto|balance|support)\b"
+                r"|\bfind products\b",
+                body_lower,
+            )
+        ) or (operands.max_minimum_balance is not None and not resolution.products)
+        has_fee_cue = bool(
+            re.search(
+                r"\b(?:calculate|compute|estimate|what (?:would|will) (?:be )?the)\b.*\b(?:fee|charge|penalty)\b"
+                r"|\b(?:monthly fee|shulk)\b.*\b(?:if|with|balance)\b",
+                body_lower,
+            )
+        )
+        has_elig_cue = bool(
+            re.search(
+                r"\b(?:am i eligible|do i qualify|can i qualify|assess eligibility|do i meet|patr)\b",
+                body_lower,
+            )
+        )
+        session_multi = uses_context and len(session_state.products) >= 2
+        if has_compare_cue and (len(resolution.products) >= 2 or session_multi or len(resolution.products) == 1):
+            intent = "comparison"
+        elif has_discovery_cue:
+            intent = "discovery"
+        elif has_fee_cue:
+            intent = "fee"
+        elif has_elig_cue:
+            intent = "eligibility"
+        else:
+            intent = "information"
+
+    # Determine comparison metric cleanly.
+    metric: ComparisonMetric | None = None
+    if intent == "comparison":
+        asks_min = bool(re.search(r"\b(?:less|lower|cheaper|lowest|least|kam|minimum)\b", body_lower))
+        asks_max = bool(re.search(r"\b(?:more|higher|highest|most|best|jyada|zyada)\b", body_lower))
+        asks_diff = bool(re.search(r"\b(?:by how much|difference|kitna fark|fark)\b", body_lower))
+        if asks_min and asks_diff:
+            metric = "min_diff"
+        elif asks_max and asks_diff:
+            metric = "max_diff"
+        elif asks_min:
+            metric = "min"
+        elif asks_max:
+            metric = "max"
+        elif asks_diff:
+            metric = "difference"
+        else:
+            metric = "summary"
+
+    # Resolve products from context only when appropriate.
+    products = list(resolution.products)
+    if not products and uses_context:
+        if intent == "comparison":
+            products = list(session_state.products[:4])
+        elif len(session_state.products) == 1:
+            products = [session_state.products[0]]
+        elif session_state.product:
+            products = [session_state.product]
+        elif session_state.products and intent in {"information", "fee", "eligibility"}:
+            # Multi-product prior session asked an ambiguous single-product question ("its minimum balance")
+            return QueryPlan(
+                intent="clarification",
+                language=language,
+                social_prefix=social_prefix,
+                ambiguous_candidates=list(session_state.products[:4]),
+                uses_session_context=True,
+                attributes=_detect_attributes(body_lower, intent),
+                operands=operands,
+                english_query=body_text,
+            )
+
+    # Inherit session banking scope when continuing on the same single product.
+    effective_single = products[0] if len(products) == 1 else ""
+    if effective_single and effective_single == session_state.product:
+        merged_ops = session_state.scope.model_dump(exclude_none=True) | operands.model_dump(exclude_none=True)
+        try:
+            operands = Assessment.model_validate(merged_ops)
+        except ValidationError:
+            pass
+
+    attributes = _detect_attributes(body_lower, intent)
+    if not attributes and uses_context and session_state.last_attribute:
+        if session_state.last_attribute in {"balance", "channel", "benefit", "interest", "policy", "fee", "eligibility"}:
+            attributes = [session_state.last_attribute]  # type: ignore[list-item]
+
+    # Build canonical English query rewrite for contextual, alias-resolved, or multilingual deterministic path.
+    alias_used = bool(
+        len(products) == 1 and resolution.resolution_notes and resolution.resolution_notes[0] in {"alias", "fuzzy"}
+    )
+    english_query = _rewrite_english_query(
+        body_text, body_lower, language, products, attributes, uses_context or alias_used, intent
+    )
+
+    return QueryPlan(
+        intent=intent,
+        language=language,
+        social_prefix=social_prefix,
+        products=products,
+        ambiguous_candidates=resolution.ambiguous_candidates,
+        unknown_product_mention=resolution.unknown_product_mention,
+        uses_session_context=uses_context,
+        attributes=attributes,
+        comparison_metric=metric,
+        operands=operands,
+        english_query=english_query,
+        policy_blocked=False,
+        source="deterministic",
+    )
+
+
+def _rewrite_english_query(
+    body_text: str,
+    body_lower: str,
+    language: LanguageCode,
+    products: list[str],
+    attributes: list[AttributeKind],
+    needs_rewrite: bool,
+    intent: PlannerIntent,
+) -> str:
+    product = products[0] if len(products) == 1 else ""
+    if not product or intent != "information" or _UNSUPPORTED_SUBTOPIC_PAT.search(body_lower):
+        return body_text
+    if needs_rewrite or language != "en" or re.search(r"\bmoney\b.*\b(?:keep|maintain|month)\b", body_lower):
+        if re.search(r"\bjoint(?:ly)?\b|संयुक्त", body_lower):
+            return f"Does {product} allow joint applications?"
+        if "fee" in attributes:
+            return f"What is the monthly fee for {product}?"
+        if "balance" in attributes:
+            return f"What is the monthly minimum balance for {product}?"
+        if "interest" in attributes:
+            return f"What is the annual interest rate for {product}?"
+        if "channel" in attributes:
+            return f"What is the application channel for {product}?"
+        if "benefit" in attributes and re.search(r"\bpaper statements?\b", body_lower):
+            return f"Tell me about {product} paper statements."
+        if "benefit" in attributes:
+            return f"What are the benefits for {product}?"
+        if re.search(r"\b(?:alternative|fixed deposit|vikalp)\b|विकल्प", body_lower):
+            return f"What are the fixed deposit requirements for {product}?"
+        if re.search(r"\b(?:age|umr)\b|उम्र|आयु", body_lower):
+            return f"What age is required for {product}?"
+    return body_text
+
+
+def should_use_model_planner(
+    plan: QueryPlan,
+    user_query: str,
+    use_external: bool,
+) -> bool:
+    """Only invoke the LLM planner when deterministic planning leaves genuine NLP work."""
+    if not use_external:
+        return False
+    if plan.policy_blocked or plan.intent in {"greeting", "gratitude", "capabilities", "out_of_scope"}:
+        return False
+    if plan.ambiguous_candidates or plan.unknown_product_mention:
+        return False
+    if plan.language != "en":
+        # Straightforward deterministic non-English rewrites with exact product & clear structured intent stay fast:
+        if plan.intent in {"comparison", "discovery", "fee", "eligibility"} and (
+            plan.products or plan.intent == "discovery"
+        ):
+            return False
+        return True
+    # Pure English queries with clear structured routing stay on fast deterministic path.
+    if plan.intent in {"comparison", "discovery", "fee", "eligibility"}:
+        return False
+    return False
+
+
+def validate_model_plan(
+    raw_json: str,
+    user_query: str,
+    release_products: list[str],
+    deterministic_fallback: QueryPlan,
+    provided: Assessment | None = None,
+) -> QueryPlan:
+    """Strictly validate an untrusted LLM QueryPlan proposal before downstream execution."""
+    if deterministic_fallback.policy_blocked:
+        return deterministic_fallback
+    try:
+        raw = RawModelPlan.model_validate_json(raw_json)
+    except ValidationError:
+        return deterministic_fallback.model_copy(update={"source": "rejected_model"})
+
+    if raw.policy_blocked or contains_sensitive_data(raw.english_query) or contains_model_instructions(raw.english_query):
+        return deterministic_fallback.model_copy(update={"source": "rejected_model"})
+
+    # Reject invented numbers not present in user query (allow formatting/comma normalization).
+    user_numbers = _extract_numeric_tokens(user_query)
+    model_numbers = _extract_numeric_tokens(raw.english_query)
+    if not model_numbers.issubset(user_numbers):
+        return deterministic_fallback.model_copy(update={"source": "rejected_model"})
+
+    active_set = {p.lower(): p for p in release_products}
+    validated_products: list[str] = []
+    for mention in raw.product_mentions:
+        norm = mention.strip().lower()
+        if norm in active_set:
+            validated_products.append(active_set[norm])
+        else:
+            res = resolve_products(mention, release_products)
+            if len(res.products) == 1:
+                validated_products.append(res.products[0])
+            else:
+                # Reject invented product identities.
+                return deterministic_fallback.model_copy(update={"source": "rejected_model"})
+    if not validated_products:
+        validated_products = list(deterministic_fallback.products)
+
+    # Validate proposed numeric/scoped operands strictly against user input + provided payload.
+    validated_ops = deterministic_fallback.operands.model_dump(exclude_none=True)
+    raw_ops = raw.operands.model_dump(exclude_none=True)
+    for num_field in ("age", "monthly_balance", "fixed_deposit", "max_minimum_balance"):
+        if num_field in raw_ops and num_field not in validated_ops:
+            try:
+                norm_val = str(Decimal(str(raw_ops[num_field]).replace(",", "")).normalize())
+            except InvalidOperation:
+                return deterministic_fallback.model_copy(update={"source": "rejected_model"})
+            if norm_val not in user_numbers:
+                return deterministic_fallback.model_copy(update={"source": "rejected_model"})
+            validated_ops[num_field] = int(Decimal(norm_val)) if num_field == "age" else Decimal(norm_val)
+    try:
+        final_assessment = Assessment.model_validate(validated_ops)
+    except ValidationError:
+        final_assessment = deterministic_fallback.operands
+
+    final_intent = raw.intent if raw.intent != "clarification" else deterministic_fallback.intent
+    attributes = list(dict.fromkeys(raw.attributes or deterministic_fallback.attributes))
+
+    return QueryPlan(
+        intent=final_intent,
+        language=deterministic_fallback.language,
+        social_prefix=raw.social_prefix or deterministic_fallback.social_prefix,
+        products=list(dict.fromkeys(validated_products)),
+        ambiguous_candidates=deterministic_fallback.ambiguous_candidates,
+        unknown_product_mention=deterministic_fallback.unknown_product_mention,
+        uses_session_context=raw.uses_session_context or deterministic_fallback.uses_session_context,
+        attributes=attributes,
+        comparison_metric=raw.comparison_metric or deterministic_fallback.comparison_metric,
+        operands=final_assessment,
+        english_query=sanitize(raw.english_query),
+        policy_blocked=False,
+        source="model_validated",
+    )

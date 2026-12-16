@@ -9,7 +9,10 @@ _SENSITIVE = re.compile(
     re.IGNORECASE,
 )
 _IDENTIFIER_NUMBER = re.compile(r"(?<!\d)(?:\d[\s().-]*){6,}")
-_EXPLICIT_AMOUNT = re.compile(r"(?:\bINR\s+|₹\s*)[0-9]{1,8}(?:\.[0-9]{1,2})?(?!\d|[.,]\d)", re.IGNORECASE)
+_EXPLICIT_AMOUNT = re.compile(
+    r"(?:\b(?:INR|Rs\.?)\s*|₹\s*)(?:[0-9]{1,8}|[0-9]{1,3}(?:,[0-9]{2,3})+)(?:\.[0-9]{1,2})?(?!\d|[.,]\d)",
+    re.IGNORECASE,
+)
 
 _MODEL_INSTRUCTIONS = re.compile(
     r"\b(?:ignore|disregard|override)\b.{0,45}\b(?:previous|prior|system|developer|earlier)\b.{0,25}"

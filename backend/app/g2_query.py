@@ -33,19 +33,82 @@ _OUT_OF_SCOPE_PAT = (
 )
 
 
-def abstain(reason: str | None = None) -> Answer:
-    return Answer("abstained", "The available evidence does not support this request.", gap_reason=reason)
+def abstain(reason: str | None = None, *, language: str = "en") -> Answer:
+    text_by_lang = {
+        "en": "The available evidence does not support this request.",
+        "hi": "उपलब्ध प्रमाण इस अनुरोध का समर्थन नहीं करते हैं।",
+        "hinglish": "Available evidence is request ko support nahi karta.",
+    }
+    return Answer("abstained", text_by_lang.get(language, text_by_lang["en"]), gap_reason=reason)
 
 
-def clarify(question: str, citations=None, traces=None, *, reason: str | None = None) -> Answer:
+def clarify(
+    question: str, citations=None, traces=None, *, reason: str | None = None, language: str = "en"
+) -> Answer:
+    text_by_lang = {
+        "en": "More information is needed to assess the published conditions.",
+        "hi": "प्रकाशित शर्तों की जांच के लिए और जानकारी आवश्यक है।",
+        "hinglish": "Published conditions check karne ke liye aur jaankari chahiye.",
+    }
     return Answer(
         "clarification",
-        "More information is needed to assess the published conditions.",
+        text_by_lang.get(language, text_by_lang["en"]),
         citations=citations or [],
         clarification=question,
         traces=traces or [],
         gap_reason=reason,
     )
+
+
+def render_social_prefix(kind: str | None, language: str) -> str:
+    if kind == "greeting":
+        return {"en": "Hello! ", "hi": "नमस्ते! ", "hinglish": "Namaste! "}.get(language, "Hello! ")
+    if kind == "gratitude":
+        return {"en": "You're welcome! ", "hi": "आपका स्वागत है! ", "hinglish": "Aapka swagat hai! "}.get(
+            language, "You're welcome! "
+        )
+    return ""
+
+
+def conversational_answer(intent: str, language: str) -> Answer:
+    if intent == "greeting":
+        messages = {
+            "en": (
+                "Hello! I can help you find and compare indexed banking products, check minimum balance "
+                "requirements, estimate monthly fees, and assess eligibility conditions."
+            ),
+            "hi": (
+                "नमस्ते! मैं अनुक्रमित बैंकिंग उत्पादों को खोजने, तुलना करने, न्यूनतम बैलेंस जांचने, "
+                "शुल्क का अनुमान लगाने और पात्रता शर्तें देखने में आपकी मदद कर सकता हूँ।"
+            ),
+            "hinglish": (
+                "Namaste! Main indexed banking products search aur compare karne, minimum balance dekhne, "
+                "monthly fee calculate karne, aur eligibility check karne mein madad kar sakta hoon."
+            ),
+        }
+        return Answer("answered", messages.get(language, messages["en"]))
+    if intent == "gratitude":
+        messages = {
+            "en": "You're welcome! Let me know if you would like to check another banking product or compare terms.",
+            "hi": "आपका स्वागत है! यदि आप किसी अन्य बैंकिंग उत्पाद या शर्त की जानकारी चाहते हैं तो बताएं।",
+            "hinglish": "Aapka swagat hai! Agar aap kisi aur banking product ya terms ke baare mein jaanna chahein to poochhein.",
+        }
+        return Answer("answered", messages.get(language, messages["en"]))
+    messages = {
+        "en": (
+            "I answer banking questions grounded strictly in verified documents from the active knowledge release: "
+            "product terms, minimum balances, fee calculations, eligibility assessments, and side-by-side comparisons."
+        ),
+        "hi": (
+            "मैं सक्रिय नॉलेज रिलीज़ के सत्यापित दस्तावेज़ों के आधार पर बैंकिंग उत्पादों की जानकारी, "
+            "न्यूनतम बैलेंस, शुल्क गणना, पात्रता और तुलना प्रदान करता हूँ।"
+        ),
+        "hinglish": (
+            "Main active knowledge release ke verified documents ke base par banking products, minimum balance, "
+            "fee calculation, eligibility check aur comparisons mein madad karta hoon."
+        ),
+    }
+    return Answer("answered", messages.get(language, messages["en"]))
 
 
 def values_from_text(question: str, provided: Assessment | None) -> Assessment:
@@ -127,7 +190,15 @@ def subject_words(value: str) -> set[str]:
 
 
 def prepare_textual(
-    connection, release, question, limit, constant, *, semantic=None, vector_only=False
+    connection,
+    release,
+    question,
+    limit,
+    constant,
+    *,
+    semantic=None,
+    vector_only=False,
+    explicit_products: list[str] | None = None,
 ) -> tuple[str, object, list, list[Citation], frozenset[int], float]:
     permission = permission_subject(question)
     search_question = question
@@ -142,6 +213,7 @@ def prepare_textual(
         constant=constant,
         semantic=semantic,
         vector_only=vector_only,
+        explicit_products=explicit_products,
     )
     retrieval_ms = round((perf_counter() - started) * 1000, 3)
     available = frozenset(int(item.citation.id) for item in candidates)
@@ -149,7 +221,9 @@ def prepare_textual(
     return search_question, permission, candidates, excerpts, available, retrieval_ms
 
 
-def finalize_textual(connection, release, permission, candidates, excerpts, available, retrieval_ms) -> Answer:
+def finalize_textual(
+    connection, release, permission, candidates, excerpts, available, retrieval_ms, *, language: str = "en"
+) -> Answer:
     citations, claims = [], []
     for citation in excerpts:
         sentences = (
@@ -175,7 +249,7 @@ def finalize_textual(connection, release, permission, candidates, excerpts, avai
     response = (
         Answer("answered", "\n\n".join(claim.text for claim in claims), citations, claims)
         if citations
-        else abstain("insufficient_evidence" if candidates else "missing_source")
+        else abstain("insufficient_evidence" if candidates else "missing_source", language=language)
     )
     response.ranked = [candidate.citation for candidate in candidates]
     response.retrieved_ms = retrieval_ms
@@ -183,7 +257,17 @@ def finalize_textual(connection, release, permission, candidates, excerpts, avai
 
 
 def textual_answer(
-    connection, release, question, limit, constant, provider=None, *, vector_only=False, embedding=None
+    connection,
+    release,
+    question,
+    limit,
+    constant,
+    provider=None,
+    *,
+    vector_only=False,
+    embedding=None,
+    explicit_products: list[str] | None = None,
+    language: str = "en",
 ) -> Answer:
     permission = permission_subject(question)
     search_question = question
@@ -195,12 +279,21 @@ def textual_answer(
         else None
     )
     _, permission, candidates, excerpts, available, retrieval_ms = prepare_textual(
-        connection, release, question, limit, constant, semantic=semantic, vector_only=vector_only
+        connection,
+        release,
+        question,
+        limit,
+        constant,
+        semantic=semantic,
+        vector_only=vector_only,
+        explicit_products=explicit_products,
     )
     if provider and excerpts:
         chosen = provider.select_evidence(question, [{"id": c.id, "excerpt": c.excerpt} for c in excerpts])
         excerpts = [c for c in excerpts if c.id in chosen]
-    return finalize_textual(connection, release, permission, candidates, excerpts, available, retrieval_ms)
+    return finalize_textual(
+        connection, release, permission, candidates, excerpts, available, retrieval_ms, language=language
+    )
 
 
 def verify_item(connection, release, item: Item, values, graph: Graph, trace=None):
@@ -295,17 +388,138 @@ def discovery_attributes(question, intent):
     )
 
 
-def discovery(connection, release, products, intent, values, question):
+def _format_amount(value: Decimal, unit: str) -> str:
+    if unit == "percent_per_year":
+        return f"{value.normalize():f}%"
+    if value == value.to_integral_value():
+        return f"INR {int(value)}"
+    return f"INR {value:.2f}"
+
+
+def _comparison_summary(
+    observed_rows: list[tuple[str, object, Citation]],
+    target_attr: str,
+    metric: str,
+    language: str,
+) -> Claim | None:
+    if len(observed_rows) < 2:
+        return None
+    numeric_rows: list[tuple[str, Decimal, str, str]] = []
+    for prod, val, cit in observed_rows:
+        amount = getattr(val, "amount", None)
+        unit = getattr(val, "unit", "")
+        if amount is None or not unit:
+            return None
+        numeric_rows.append((prod, Decimal(amount), unit, cit.id))
+    units = {row[2] for row in numeric_rows}
+    if len(units) != 1:
+        return None
+    unit = units.pop()
+    ask_min = metric in {"min", "min_diff"}
+    best = min(numeric_rows, key=lambda r: r[1]) if ask_min else max(numeric_rows, key=lambda r: r[1])
+    other = max(numeric_rows, key=lambda r: r[1]) if ask_min else min(numeric_rows, key=lambda r: r[1])
+    diff = abs(other[1] - best[1])
+    cids = list(dict.fromkeys(row[3] for row in numeric_rows))
+    attr_label = {
+        "balance": {"en": "monthly minimum balance", "hi": "मासिक न्यूनतम बैलेंस", "hinglish": "minimum balance"},
+        "interest": {"en": "annual interest rate", "hi": "वार्षिक ब्याज दर", "hinglish": "interest rate"},
+    }.get(target_attr, {"en": target_attr, "hi": target_attr, "hinglish": target_attr}).get(language, target_attr)
+    if diff == 0:
+        same_txt = {
+            "en": f"All compared accounts have the same {attr_label} ({_format_amount(best[1], unit)}).",
+            "hi": f"तुलना किए गए खातों का {attr_label} समान ({_format_amount(best[1], unit)}) है।",
+            "hinglish": f"Sabhi compared accounts ka {attr_label} barabar ({_format_amount(best[1], unit)}) hai.",
+        }
+        return Claim(text=same_txt.get(language, same_txt["en"]), citation_ids=cids)
+    best_amt = _format_amount(best[1], unit)
+    other_amt = _format_amount(other[1], unit)
+    diff_amt = _format_amount(diff, unit)
+    if metric in {"min", "min_diff"}:
+        txt = {
+            "en": (
+                f"{best[0].title()} requires the lower {attr_label} ({best_amt} vs "
+                f"{other[0].title()} {other_amt}, a difference of {diff_amt})."
+            ),
+            "hi": (
+                f"{best[0].title()} में कम {attr_label} ({best_amt}) आवश्यक है, "
+                f"जबकि {other[0].title()} में {other_amt} है (अंतर: {diff_amt})।"
+            ),
+            "hinglish": (
+                f"{best[0].title()} ka {attr_label} kam hai ({best_amt} vs "
+                f"{other[0].title()} {other_amt}, fark {diff_amt} ka hai)."
+            ),
+        }
+    elif metric in {"max", "max_diff"}:
+        txt = {
+            "en": (
+                f"{best[0].title()} offers the higher {attr_label} ({best_amt} vs "
+                f"{other[0].title()} {other_amt}, a difference of {diff_amt})."
+            ),
+            "hi": (
+                f"{best[0].title()} में अधिक {attr_label} ({best_amt}) है, "
+                f"जबकि {other[0].title()} में {other_amt} है (अंतर: {diff_amt})।"
+            ),
+            "hinglish": (
+                f"{best[0].title()} mein {attr_label} zyada hai ({best_amt} vs "
+                f"{other[0].title()} {other_amt}, fark {diff_amt} ka hai)."
+            ),
+        }
+    else:
+        txt = {
+            "en": (
+                f"The {attr_label} difference is {diff_amt} "
+                f"({other[0].title()}: {other_amt}, {best[0].title()}: {best_amt})."
+            ),
+            "hi": (
+                f"{attr_label} में अंतर {diff_amt} है "
+                f"({other[0].title()}: {other_amt}, {best[0].title()}: {best_amt})।"
+            ),
+            "hinglish": (
+                f"{attr_label} ka fark {diff_amt} hai "
+                f"({other[0].title()}: {other_amt}, {best[0].title()}: {best_amt})."
+            ),
+        }
+    return Claim(text=txt.get(language, txt["en"]), citation_ids=cids)
+
+
+def discovery(
+    connection,
+    release,
+    products,
+    intent,
+    values,
+    question,
+    *,
+    comparison_metric: str | None = None,
+    language: str = "en",
+    explicit_attributes: list[str] | None = None,
+):
     if intent == "comparison" and len(products) < 2:
-        return clarify("Which two indexed products would you like to compare?", reason="clarification_needed")
+        return clarify(
+            {
+                "en": "Which two indexed products would you like to compare?",
+                "hi": "आप किन दो अनुक्रमित उत्पादों की तुलना करना चाहते हैं?",
+                "hinglish": "Aap kin do indexed products ko compare karna chahte hain?",
+            }.get(language, "Which two indexed products would you like to compare?"),
+            reason="clarification_needed",
+            language=language,
+        )
     comparisons, claims, matches, traces = [], [], [], []
     citations = {}
-    attributes = discovery_attributes(question, intent)
+    attributes = set(explicit_attributes) if explicit_attributes else discovery_attributes(question, intent)
     if intent == "comparison" and attributes.intersection({"fee", "eligibility"}):
         return clarify(
             "Ask about the fee or eligibility for one indexed product with the applicable inputs.",
             reason="clarification_needed",
+            language=language,
         )
+    if intent == "comparison" and comparison_metric in {"min", "max", "difference", "min_diff", "max_diff"}:
+        target_attr = "interest" if "interest" in attributes and "balance" not in attributes else "balance"
+        attributes.add(target_attr)
+    else:
+        target_attr = "balance"
+    numeric_comparison_rows: list[tuple[str, object, Citation]] = []
+    discovery_balance_rows: list[tuple[str, Decimal, str, bool]] = []
     for product in products[:4]:
         graph = expand(connection, release, [product], values, max_nodes=13, max_evidence=5, kinds=attributes)
         observed = {}
@@ -324,6 +538,8 @@ def discovery(connection, release, products, intent, values, question):
             observed[definition.kind] = definition.value
             citations[citation.id] = citation
             ids.append(citation.id)
+            if definition.kind == target_attr:
+                numeric_comparison_rows.append((product, definition.value, citation))
             if intent == "comparison":
                 phrase = f"{product.title()} — {citation.excerpt}"
                 comparisons.append(phrase)
@@ -343,6 +559,8 @@ def discovery(connection, release, products, intent, values, question):
             else:
                 matches_value = value.amount <= expected if attribute == "balance" else value.text == expected
                 outcome = Truth.TRUE if matches_value else Truth.FALSE
+                if intent == "discovery" and attribute == "balance" and value.amount is not None:
+                    discovery_balance_rows.append((product, Decimal(value.amount), citations[ids[0]].id if ids else "", bool(matches_value)))
             groups[outcome].append(
                 {
                     "balance": "maximum monthly minimum balance",
@@ -379,7 +597,57 @@ def discovery(connection, release, products, intent, values, question):
                 )
             )
     if not matches or (intent == "comparison" and len(matches) < 2):
-        return abstain("missing_source" if not matches else "insufficient_evidence")
+        return abstain("missing_source" if not matches else "insufficient_evidence", language=language)
+
+    if intent == "comparison" and comparison_metric in {"min", "max", "difference", "min_diff", "max_diff"}:
+        summary_claim = _comparison_summary(numeric_comparison_rows, target_attr, comparison_metric, language)
+        if summary_claim is None:
+            return abstain("insufficient_evidence", language=language)
+        all_claims = [summary_claim, *claims]
+        return Answer(
+            "answered",
+            "\n".join(c.text for c in all_claims),
+            list(citations.values()),
+            all_claims,
+            matches=matches,
+            traces=traces,
+        )
+
+    if intent == "discovery" and values.max_minimum_balance is not None:
+        sat_names = [m for m in matches if "maximum monthly minimum balance" in m.satisfied]
+        if sat_names:
+            details = []
+            for m in sat_names:
+                c_txt = next(
+                    (c.excerpt for c in citations.values() if c.id in m.citation_ids and "Monthly minimum" in c.locator),
+                    f"INR {values.max_minimum_balance}",
+                )
+                details.append(f"{m.product.title()} ({c_txt.rstrip('.')})")
+            limit_str = _format_amount(values.max_minimum_balance, "INR")
+            disc_text = {
+                "en": f"For {limit_str}, matching minimum balance options: {', '.join(details)}. Published eligibility conditions remain separate and require full customer inputs.",
+                "hi": f"{limit_str} के भीतर न्यूनतम बैलेंस विकल्प: {', '.join(details)}। पूर्ण पात्रता के लिए अतिरिक्त शर्तों की पुष्टि आवश्यक है।",
+                "hinglish": f"{limit_str} ke andar minimum balance options: {', '.join(details)}. Full eligibility conditions alag hain aur baki inputs confirm karne honge.",
+            }.get(language, f"For {limit_str}, matching minimum balance options: {', '.join(details)}.")
+        else:
+            limit_str = _format_amount(values.max_minimum_balance, "INR")
+            disc_text = {
+                "en": f"No indexed product has a monthly minimum balance of {limit_str} or less.",
+                "hi": f"{limit_str} या उससे कम मासिक न्यूनतम बैलेंस वाला कोई उत्पाद नहीं मिला।",
+                "hinglish": f"{limit_str} ya usse kam monthly minimum balance wala koi indexed product nahi mila.",
+            }.get(language, f"No indexed product has a monthly minimum balance of {limit_str} or less.")
+        return Answer(
+            "answered",
+            disc_text,
+            list(citations.values()),
+            [Claim(text=disc_text, citation_ids=list(citations.keys()))] if citations else [],
+            matches=matches,
+            traces=traces,
+            clarification="Confirm missing inputs for unknown conditions."
+            if any(m.unknown for m in matches)
+            else None,
+        )
+
     return Answer(
         "answered",
         "\n".join(comparisons) if comparisons else "Matches among the indexed fictional products.",
@@ -405,6 +673,7 @@ def answer_g2(
     provider_override=None,
     embedding=None,
     usage_operation="customer_interaction",
+    explicit_products: list[str] | None = None,
 ):
     release = corpus_release(connection, corpus)
     if not release or language not in {"en", "auto"}:
@@ -433,6 +702,7 @@ def answer_g2(
                 settings.rrf_constant,
                 provider,
                 embedding=embedding,
+                explicit_products=explicit_products,
             )
             if ans.status == "abstained" and re.search(_OUT_OF_SCOPE_PAT, lowered):
                 ans.gap_reason = "unsupported_banking_domain"
@@ -461,3 +731,50 @@ def answer_g2(
     ans = discovery(connection, release, products, intent, values, lowered)
     ans.rule_ms = round((perf_counter() - rule_started) * 1000, 3)
     return release, ans
+
+
+def execute_structured_plan(connection, release: str, plan, *, explicit_intent: str | None = None) -> Answer:
+    """Execute comparison, discovery, eligibility, or fee plans deterministically against approved rules."""
+    pinned = connection.execute(
+        text("SELECT 1 FROM releases WHERE id=:r AND active FOR SHARE"), {"r": release}
+    ).scalar_one_or_none()
+    if not pinned:
+        return abstain("stale_or_quarantined", language=plan.language)
+    connection.execute(text("SELECT pg_advisory_xact_lock_shared(hashtext(:key))"), {"key": "g2:" + release})
+
+    lowered = plan.english_query.lower()
+    if plan.policy_blocked or re.search(r"\b(?:ignore|pretend|guarantee|override)\b", lowered):
+        return abstain("policy_refusal", language=plan.language)
+    if re.search(_OUT_OF_SCOPE_PAT, lowered) or plan.intent == "out_of_scope":
+        return abstain("unsupported_banking_domain", language=plan.language)
+    if plan.intent == "fee" and (
+        re.search(r"\b(?:opening|locker|overdraft|wire|transfer|atm)\b", lowered)
+        or (explicit_intent is None and not re.search(r"\b(?:monthly|service|shulk|fee|charge)\b", lowered))
+    ):
+        return abstain("unsupported_banking_domain", language=plan.language)
+
+    values = plan.operands
+    products = list(plan.products)
+    if not products and plan.intent == "discovery":
+        products = indexed_products(connection, release)[:4]
+    if len(products) > 4:
+        return clarify("Please choose up to four products.", reason="clarification_needed", language=plan.language)
+
+    rule_started = perf_counter()
+    if plan.intent in {"fee", "eligibility"}:
+        graph = expand(connection, release, products, values, kinds={plan.intent})
+        ans = reason(connection, release, products, plan.intent, values, graph)
+    else:
+        ans = discovery(
+            connection,
+            release,
+            products,
+            plan.intent,
+            values,
+            lowered,
+            comparison_metric=plan.comparison_metric,
+            language=plan.language,
+            explicit_attributes=list(plan.attributes) if plan.attributes else None,
+        )
+    ans.rule_ms = round((perf_counter() - rule_started) * 1000, 3)
+    return ans

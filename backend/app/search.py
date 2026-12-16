@@ -17,7 +17,7 @@ _FILLER = frozenset(
     (  # noqa: SIM905
         "what where when who which is are was does do did of the a an to for with in on i me my can may "
         "how much many about please tell show need want should would it information details and or "
-        "requirements required require must maintain keep minimum account product document applies apply"
+        "requirements required require must maintain keep account product document applies apply"
     ).split()
 )
 _ALIASES = {
@@ -38,6 +38,7 @@ _VARIANTS = {
     "charge": ("charge", "fee", "cost"),
     "waive": ("waive", "waiver", "exception"),
     "eligibility": ("eligibility", "eligible", "qualify"),
+    "minimum": ("minimum", "average"),
 }
 _IN_SCOPE = """
     FROM serving_release_members rm JOIN releases r ON r.id = rm.release_id
@@ -87,16 +88,20 @@ def search(
     constant: int = 60,
     semantic: tuple[EmbeddingProvider, list[float]] | None = None,
     vector_only: bool = False,
+    explicit_products: list[str] | None = None,
 ) -> list[Candidate]:
     terms = terms_for(question)
     if not terms or len(terms) > 24 or not 1 <= limit <= 30:
         return []
     groups = [" OR ".join(_VARIANTS.get(term, (term,))) for term in terms]
-    product_rows = connection.execute(
-        text("SELECT DISTINCT c.product " + _IN_SCOPE + " AND c.product <> ''"), {"release": release}
-    ).scalars()
-    normalized = " ".join(re.findall(r"[a-z0-9]+", question.lower()))
-    products = [name for name in product_rows if re.search(rf"\b{re.escape(name.lower())}\b", normalized)]
+    if explicit_products is not None:
+        products = list(explicit_products)
+    else:
+        product_rows = connection.execute(
+            text("SELECT DISTINCT c.product " + _IN_SCOPE + " AND c.product <> ''"), {"release": release}
+        ).scalars()
+        normalized = " ".join(re.findall(r"[a-z0-9]+", question.lower()))
+        products = [name for name in product_rows if re.search(rf"\b{re.escape(name.lower())}\b", normalized)]
     product_filter = (
         " AND (cardinality(CAST(:products AS text[])) = 0 OR c.product = ANY(CAST(:products AS text[])))"
     )
@@ -197,6 +202,14 @@ def safe_evidence(candidates: list[Candidate], question: str) -> list[Citation]:
         if len(amounts) > 1:
             return []
     distinct = {}
+    if {"minimum", "balance"}.issubset(terms_for(question)):
+        direct = [
+            candidate
+            for candidate in supported
+            if re.search(r"\bminimum\b", candidate.citation.excerpt, re.IGNORECASE)
+        ]
+        if direct:
+            supported = direct
     for candidate in supported:
         distinct.setdefault(candidate.citation.excerpt, candidate.citation)
     return list(distinct.values())[:3]
