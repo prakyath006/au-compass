@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.evolve import TransitionError, activate, enqueue, review_item
 from app.g1_query import check_mode
 from app.gaps import feedback_analytics_summary, gap_analytics_summary
-from app.model_adapters import ProviderUnavailable
+from app.model_adapters import ProviderUnavailable, pcm_wav_seconds
 from app.observability import corpus_operations_health, evaluate_alerts, model_usage_summary, telemetry_window
 from app.providers import Transcriber
 from app.recovery import RecoveryStore, RecoveryUnavailable
@@ -414,14 +414,19 @@ def voice_router(transcriber: Transcriber | None = None, *, max_audio_seconds: f
             data.extend(part)
         if not data.startswith(signatures[media]) or (media == "audio/wav" and data[8:12] != b"WAVE"):
             return voice_status(422, "invalid_audio")
-        if media == "audio/wav" and len(data) >= 44:
-            byte_rate = int.from_bytes(data[28:32], "little", signed=False)
-            if byte_rate > 0 and (len(data) - 44) / byte_rate > max_audio_seconds:
+        if media == "audio/wav":
+            duration = pcm_wav_seconds(data)
+            if duration is None:
+                return voice_status(422, "invalid_audio")
+            if duration > max_audio_seconds:
                 return voice_status(413, "audio_too_long")
         if transcriber is None:
             return voice_status(503, "transcription_unavailable")
+        if media != "audio/wav":
+            return voice_status(415, "invalid_audio_type")
         try:
-            transcript = sanitize(await transcriber.transcribe(bytes(data), media_type=media))
+            transcript = sanitize(await transcriber.transcribe(bytes(data), media_type=media,
+                                                               request_id=getattr(request.state, "request_id", None)))
         except ProviderUnavailable:
             return voice_status(503, "transcription_unavailable")
         if not transcript or len(transcript) > 500 or contains_sensitive_data(transcript):

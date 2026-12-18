@@ -33,7 +33,7 @@ _FEE = re.compile(
 _FACTS = {
     "balance": (rf"Monthly minimum balance is INR {_AMOUNT}\.", "INR", True),
     "interest": (r"Annual interest rate is ([0-9]+(?:\.[0-9]{1,4})?)%\.", "percent_per_year", True),
-    "benefit": (r"Published benefit is (digital statements|branch assistance)\.", "text", False),
+    "benefit": (r"Published benefit is (digital statements|paper statements|branch assistance)\.", "text", False),
     "channel": (r"Application channel is (online|branch)\.", "channel", False),
     "policy": (r"Published policy is ([a-z][a-z -]{1,100})\.", "text", False),
 }

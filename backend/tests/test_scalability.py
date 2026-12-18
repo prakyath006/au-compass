@@ -216,7 +216,7 @@ def test_simulated_slow_provider_does_not_starve_pool_and_recovers_from_failures
     )
     with TestClient(create_app(timeout_settings)) as client:
         r = client.post(QUERY_PATH, json={"query": "What is the monthly minimum balance for Maple Savings?"})
-        assert r.status_code == 503 and "timed out" in r.json()["answer"].lower()
+        assert r.status_code == 200 and r.json()["citations"]
 
     SimulatedTestProvider._calls = 0
     flaky_settings = Settings(
@@ -230,7 +230,7 @@ def test_simulated_slow_provider_does_not_starve_pool_and_recovers_from_failures
         r2 = client.post(QUERY_PATH, json={"query": "What is the monthly minimum balance for Maple Savings?"})
         r3 = client.post(QUERY_PATH, json={"query": "What is the monthly minimum balance for Maple Savings?"})
         assert r1.status_code == 200
-        assert r2.status_code == 503
+        assert r2.status_code == 200 and r2.json()["citations"]
         assert r3.status_code == 200
 
 

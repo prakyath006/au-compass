@@ -1,7 +1,9 @@
 import asyncio
 import json
 import logging
+import wave
 from decimal import Decimal
+from io import BytesIO
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
@@ -297,6 +299,9 @@ def test_openai_sdk_usage_records_call_types_and_preserves_partial_spend(caplog)
 
     def reply(request):
         if request.url.path == "/v1/responses":
+            payload = json.loads(request.content)
+            if payload.get("text", {}).get("format", {}).get("name") == "evidence_selection":
+                assert payload["max_output_tokens"] == 64
             value, usage = next(responses)
             return httpx.Response(200, json={
                 "output": [{
@@ -327,8 +332,12 @@ def test_openai_sdk_usage_records_call_types_and_preserves_partial_spend(caplog)
                 model.complete("Extract", {"source": private_input})
                 model.log_usage(telemetry=collector, operation_type="canary")
                 model.log_usage(telemetry=collector, operation_type="canary")
+                audio = BytesIO()
+                with wave.open(audio, "wb") as clip:
+                    clip.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+                    clip.writeframes(b"\0" * (2 * 8000 * 6))
                 for _ in range(3):
-                    transcript = asyncio.run(model.transcribe(b"synthetic-audio", media_type="audio/wav"))
+                    transcript = asyncio.run(model.transcribe(audio.getvalue(), media_type="audio/wav"))
                     assert transcript == "Synthetic"
                 model.log_usage(telemetry=collector, operation_type="voice_transcription")
                 assert model.estimated_text_cost() is None

@@ -93,7 +93,7 @@ def test_gap_categorization_distinguishes_gaps_from_clarifications_refusals_and_
         )
         with TestClient(create_app(timeout_settings)) as t_client:
             r_tout = t_client.post(
-                QUERY_PATH, json={"query": "What is the monthly minimum balance for Maple Savings?"}
+                QUERY_PATH, json={"query": "Maple Savings का मासिक न्यूनतम बैलेंस कितना है?"}
             )
             assert r_tout.status_code == 503
 

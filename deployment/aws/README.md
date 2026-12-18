@@ -1,5 +1,7 @@
 # Mumbai sandbox rehearsal
 
+Use the [console and restricted SSH procedure](CONSOLE_REHEARSAL.md) for the current rehearsal. The CloudFormation procedure below requires an existing SSM instance profile.
+
 The private rehearsal uses one 4 GiB EC2 host, an encrypted 24 GiB gp3 root disk, one egress-only security group and the existing approved VPC, subnet and SSM instance profile. Docker Compose runs PostgreSQL with pgvector, FastAPI, a refresh worker and an Nginx-served React build. The template requires IMDSv2 and has no inbound rules. A public IPv4 is included for outbound access in an approved subnet with an internet gateway. Services use Docker networking and the frontend binds to host loopback. Operator browser access goes through an IAM-authorised SSM port-forwarding session. This architecture has one host, disk and availability zone. [EC2 CloudFormation reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-instance.html) · [Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html)
 
 ## Sequence after approval

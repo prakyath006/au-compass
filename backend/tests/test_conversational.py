@@ -258,6 +258,17 @@ def test_generalisation_arbitrary_products_aliases_hindi_typos_and_quarantine(tm
             hi = _post(client, "Copper Wren का न्यूनतम बैलेंस कितना है?")
             assert hi["status"] == "answered" and hi["language"] == "hi" and "2100" in hi["answer"]
 
+            with patch("app.main.answer_g2", side_effect=AssertionError("A complete typed fact should not search text")):
+                for question, expected, locale, locator in (
+                    ("What is Amber Star's minimum monthly balance?", "4321", "en", "Monthly minimum"),
+                    ("Copper Wren Savings का मासिक न्यूनतम बैलेंस कितना है?", "2100", "hi", "Monthly minimum"),
+                    ("Amber Plus ki annual interest rate kitni hai?", "4.05%", "hinglish", "Annual interest"),
+                ):
+                    fact = _post(client, question)
+                    assert fact["status"] == "answered" and fact["language"] == locale and expected in fact["answer"]
+                    [citation] = fact["citations"]
+                    assert locator in citation["locator"] and fact["claims"][0]["citation_ids"] == [citation["id"]]
+
             # 3. Spelling variation (typo): "Coppr Wren" + Hinglish follow-up
             typo = _post(client, "What is the annual interest rate for Coppr Wren?")
             assert typo["status"] == "answered" and "3.80%" in typo["answer"]
@@ -276,6 +287,15 @@ def test_generalisation_arbitrary_products_aliases_hindi_typos_and_quarantine(tm
             disc = _post(client, "I have Rs. 2000. Which account's minimum balance requirement can I satisfy?")
             assert disc["status"] == "answered" and "Amber Plus" in disc["answer"] and "1743" in disc["answer"]
             assert "Amber Star" not in disc["answer"] or "4321" not in [m["product"] for m in disc["product_matches"] if "maximum monthly minimum balance" in m["satisfied"]]
+
+            with engine.begin() as conn:
+                item_id = conn.execute(text("""
+                    SELECT id FROM knowledge_items WHERE release_id=:r AND product='amber star' AND kind='balance'
+                """), {"r": rel}).scalar_one()
+                review(conn, rel, item_id, "revoked", "held-out test reviewer", "Withdraw old balance")
+            with patch("app.main.answer_g2", side_effect=AssertionError("Revoked facts must not fall back to text")):
+                revoked = _post(client, "What is Amber Star's monthly minimum balance?")
+                assert revoked["status"] == "abstained" and not revoked["citations"]
 
             # 6. Quarantine invalidation + release switch invalidates stale session context
             with engine.begin() as conn:

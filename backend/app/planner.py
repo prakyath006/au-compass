@@ -270,7 +270,7 @@ class RawModelOperands(BaseModel):
     channel: Literal["online", "branch"] | None = None
     customer_category: Literal["standard", "salary", "senior"] | None = None
     max_minimum_balance: str | None = None
-    required_benefit: Literal["digital statements", "branch assistance"] | None = None
+    required_benefit: Literal["digital statements", "paper statements", "branch assistance"] | None = None
 
 
 class RawModelPlan(BaseModel):
@@ -302,6 +302,27 @@ class QueryPlan(BaseModel):
     english_query: str
     policy_blocked: bool = False
     source: Literal["deterministic", "model_validated", "rejected_model"] = "deterministic"
+
+
+def direct_fact_kind(query: str, plan: QueryPlan, resolution: EntityResolution) -> Literal["balance", "interest"] | None:
+    """Recognise a complete, unqualified request for one typed fact about an exact product."""
+    if (plan.intent != "information" or len(plan.products) != 1 or resolution.resolution_notes != ["exact"]
+            or plan.policy_blocked or plan.operands.model_dump(exclude_none=True)):
+        return None
+    product = re.escape(plan.products[0])
+    question = sanitize(query).lower().replace("’", "'").rstrip(" ?!.।")
+    # Match the whole question so conditions, additional requests and negation stay on the general path.
+    for kind, english, hindi in (
+        ("balance", r"(?:(?:monthly )?minimum|minimum monthly) balance", r"मासिक न्यूनतम (?:बैलेंस|शेष)"),
+        ("interest", r"annual interest rate", r"वार्षिक ब्याज दर"),
+    ):
+        if re.fullmatch(
+            rf"(?:(?:what is |tell me )?(?:the )?{english} (?:for|of|on) {product}"
+            rf"|(?:what is )?{product}(?:'s)? {english}|{product} (?:ka|ki) {english} (?:kitna|kitni|kya) hai"
+            rf"|{product} (?:का|की) {hindi} (?:कितना|कितनी|क्या) है)", question,
+        ):
+            return kind
+    return None
 
 
 def detect_language(query: str, requested: str = "auto") -> LanguageCode:
@@ -475,8 +496,6 @@ def extract_operands(query: str, provided: Assessment | None = None) -> Assessme
                 parsed: Any = int(raw_val)
             elif key in {"monthly_balance", "fixed_deposit", "max_minimum_balance"}:
                 parsed = Decimal(raw_val.replace(",", ""))
-            elif key == "required_benefit":
-                parsed = "digital statements" if "statements" in raw_val else raw_val
             else:
                 parsed = raw_val
             if key in values and values[key] != parsed:
@@ -842,8 +861,10 @@ def validate_model_plan(
             else:
                 # Reject invented product identities.
                 return deterministic_fallback.model_copy(update={"source": "rejected_model"})
-    if not validated_products:
-        validated_products = list(deterministic_fallback.products)
+    observed_products = list(deterministic_fallback.products)
+    if set(validated_products) - set(observed_products):
+        return deterministic_fallback.model_copy(update={"source": "rejected_model"})
+    validated_products = observed_products
 
     # Validate proposed numeric/scoped operands strictly against user input + provided payload.
     validated_ops = deterministic_fallback.operands.model_dump(exclude_none=True)
@@ -856,7 +877,8 @@ def validate_model_plan(
             norm_val = raw_tokens.pop()
             if norm_val not in user_numbers:
                 return deterministic_fallback.model_copy(update={"source": "rejected_model"})
-            validated_ops[num_field] = int(Decimal(norm_val)) if num_field == "age" else Decimal(norm_val)
+            # A number occurring in the question does not prove the operand it refers to.
+            # Only the original-text parser or explicit assessment can bind it to a field.
     final_intent = raw.intent if raw.intent != "clarification" else deterministic_fallback.intent
     if final_intent == "discovery" and "monthly_balance" in validated_ops and "max_minimum_balance" not in validated_ops:
         validated_ops["max_minimum_balance"] = validated_ops["monthly_balance"]
@@ -891,64 +913,22 @@ def verify_generated_explanation(
     release_products: list[str],
     solution: Any,
 ) -> tuple[list[Claim], list[str]] | None:
-    """Strictly verify an LLM-synthesized customer explanation against verified evidence and traces."""
+    """Allow the model to order complete verified claims without changing what they assert."""
     try:
         parsed = GroundedExplanation.model_validate_json(raw_json)
     except ValidationError:
         return None
 
-    valid_citation_ids = {c.id for c in solution.citations}
-    allowed_numbers = _extract_numeric_tokens(user_query)
-    for cit in solution.citations:
-        allowed_numbers.update(_extract_numeric_tokens(cit.excerpt))
-    for cl in solution.claims:
-        allowed_numbers.update(_extract_numeric_tokens(cl.text))
-    for tr in solution.traces:
-        if tr.amount is not None:
-            allowed_numbers.update(_extract_numeric_tokens(str(tr.amount)))
-        for cond in tr.conditions:
-            allowed_numbers.update(_extract_numeric_tokens(str(cond.expected)))
-        for val in tr.provided.values():
-            allowed_numbers.update(_extract_numeric_tokens(str(val)))
-
-    claims_out: list[Claim] = []
-    combined_parts: list[str] = []
-    for para in parsed.summary_paragraphs:
-        clean_text = sanitize(para.text)
-        if not clean_text or contains_model_instructions(clean_text) or contains_sensitive_data(clean_text):
+    remaining = list(solution.claims)
+    ordered = []
+    for paragraph in parsed.summary_paragraphs:
+        for index, claim in enumerate(remaining):
+            if paragraph.text == claim.text and paragraph.citation_ids == claim.citation_ids:
+                ordered.append(remaining.pop(index))
+                break
+        else:
             return None
-        cids = list(dict.fromkeys(cid for cid in para.citation_ids if cid in valid_citation_ids))
-        if len(cids) != len(para.citation_ids):
-            return None
-        if valid_citation_ids and not cids:
-            return None
-        para_nums = _extract_numeric_tokens(clean_text)
-        if not para_nums.issubset(allowed_numbers):
-            return None
-        claims_out.append(Claim(text=clean_text, citation_ids=cids))
-        combined_parts.append(clean_text)
-
-    if not claims_out:
-        return None
-
-    full_text = "\n\n".join(combined_parts)
-    full_nums = _extract_numeric_tokens(full_text)
-    for tr in solution.traces:
-        if tr.amount is not None:
-            expected_amt = _extract_numeric_tokens(str(tr.amount))
-            if not expected_amt.issubset(full_nums):
-                return None
-
-    valid_followups: list[str] = []
-    for item in parsed.suggested_followups[:3]:
-        q = sanitize(item).strip()
-        if not q or len(q) > 120 or contains_model_instructions(q) or contains_sensitive_data(q):
-            continue
-        if not _extract_numeric_tokens(q).issubset(allowed_numbers):
-            continue
-        valid_followups.append(q)
-
-    return claims_out, valid_followups
+    return (ordered, []) if ordered and not remaining else None
 
 
 def default_followups(

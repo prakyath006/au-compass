@@ -31,6 +31,7 @@ from app.conversation import Sessions, SharedSessions, context_question
 from app.db import database_engine
 from app.g1_query import answer_g1, check_mode, ready_release
 from app.g2_query import (
+    answer_direct_fact,
     abstain,
     answer_g2,
     clarify,
@@ -54,6 +55,7 @@ from app.model_adapters import (
 from app.observability import TelemetryCollector
 from app.operations import operations_router, voice_router
 from app.planner import (
+    direct_fact_kind,
     RawModelPlan,
     default_followups,
     load_release_products,
@@ -199,6 +201,7 @@ class RequestBoundary:
                     self.peers[peer] = self.peers.get(peer, 0) + 1
                     self.waiting += 1
                     queued = True
+                    queue_started = perf_counter()
                     try:
                         await asyncio.wait_for(self.slots.acquire(), timeout=self.wait_timeout)
                         occupied = True
@@ -216,6 +219,7 @@ class RequestBoundary:
                         await response(scope, receive, send_with_metadata)
                         return
                     finally:
+                        state["admission_wait_ms"] = (perf_counter() - queue_started) * 1000
                         if queued:
                             self.waiting -= 1
                             queued = False
@@ -305,6 +309,8 @@ class RequestBoundary:
             }
             if path == QUERY_PATH:
                 log_record.update(
+                    admission_wait_ms=round(float(state.get("admission_wait_ms") or 0.0), 2),
+                    answer_path=state.get("answer_path"),
                     retrieval_ms=round(retrieval_ms, 2),
                     rule_ms=round(rule_ms, 2),
                     model_ms=round(model_ms, 2),
@@ -329,12 +335,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     telemetry = TelemetryCollector(engine, corpus, flush_seconds=settings.telemetry_flush_seconds)
 
     class Speech:
-        async def transcribe(self, audio: bytes, *, media_type: str) -> str:
+        async def transcribe(self, audio: bytes, *, media_type: str, request_id: str | None = None) -> str:
             model = ModelAdapter(settings, engine=engine, corpus=corpus)
             try:
                 return await model.transcribe(audio, media_type=media_type)
             finally:
-                model.log_usage(telemetry=telemetry, corpus=corpus, operation_type="voice_transcription")
+                model.log_usage(telemetry=telemetry, corpus=corpus, operation_type="voice_transcription",
+                                request_id=request_id)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -609,7 +616,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
                 # Phase 1: fast release + session + product resolution (short read; release before model I/O).
                 db1_t0 = perf_counter()
-                phase1 = fence.acquire(lock_shared=not use_external)
+                phase1 = fence.acquire(lock_shared=True)
                 active = ready_release(phase1, settings)
                 if not active:
                     mark_gap("release_unavailable")
@@ -629,14 +636,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     explicit_intent=body.intent,
                 )
                 request.state.plan_ms = round((perf_counter() - plan_t0) * 1000, 2)
-                if use_external:
+                direct_answer = None
+                if g4 and not settings.simulated_test_provider:
+                    kind = direct_fact_kind(cleaned, plan, resolution)
+                    if kind and plan.products[0] not in suspended:
+                        direct_answer = answer_direct_fact(phase1, active, plan.products[0], kind, plan.language)
+                if use_external and direct_answer is None:
                     fence.release()
                 request.state.db_phase1_ms = round((perf_counter() - db1_t0) * 1000, 2)
 
                 model = None
                 try:
                     # Unified bounded LLM planner when deterministic interpretation leaves open NLP work.
-                    if use_external and should_use_model_planner(plan, cleaned, use_external):
+                    if direct_answer is None and use_external and should_use_model_planner(plan, cleaned, use_external):
                         model = (
                             SimulatedTestProvider(settings)
                             if settings.simulated_test_provider
@@ -783,8 +795,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     final_valid = True
                     explicit_products = plan.products if plan.products else None
                     # Unified retrieval / rule execution across ALL languages (no bypass on translation!).
-                    if not use_external:
+                    if direct_answer is not None:
                         serving = phase1
+                        solution = direct_answer
+                        request.state.answer_path = "verified_structured_fact"
+                        request.state.rule_ms = solution.rule_ms or 0.0
+                    elif not use_external:
+                        serving = phase1
+                        request.state.answer_path = "local_retrieval" if plan.intent == "information" else "structured_plan"
                         if plan.intent == "information":
                             _, solution = answer_g2(
                                 serving,
@@ -805,7 +823,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         request.state.retrieval_ms = solution.retrieved_ms or 0.0
                         request.state.rule_ms = solution.rule_ms or 0.0
                     else:
-                        if model is None:
+                        if model is None and (plan.intent == "information" or settings.simulated_test_provider):
                             model = (
                                 SimulatedTestProvider(settings)
                                 if settings.simulated_test_provider
@@ -818,6 +836,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             )
                             request.state.sdk_init_ms = getattr(model, "sdk_init_ms", 0.0)
                         if plan.intent == "information":
+                            request.state.answer_path = "hybrid_retrieval"
                             lowered_q = plan.english_query.lower()
                             permission = permission_subject(lowered_q)
                             search_question = (
@@ -857,13 +876,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 sel_budget = deadline.budget_for(reserve_downstream=0.25, min_stage=1.0)
                                 if sel_budget is not None:
                                     ex_payload = [{"id": c.id, "excerpt": c.excerpt} for c in excerpts]
-                                    if _supports_kwarg(model.select_evidence, "timeout_override"):
-                                        chosen = model.select_evidence(
-                                            lowered_q, ex_payload, timeout_override=sel_budget
-                                        )
+                                    try:
+                                        if _supports_kwarg(model.select_evidence, "timeout_override"):
+                                            chosen = model.select_evidence(
+                                                lowered_q, ex_payload, timeout_override=sel_budget
+                                            )
+                                        else:
+                                            chosen = model.select_evidence(lowered_q, ex_payload)
+                                    except (ProviderUnavailable, ProviderTimeout):
+                                        request.state.skipped_selection = True
                                     else:
-                                        chosen = model.select_evidence(lowered_q, ex_payload)
-                                    excerpts = [c for c in excerpts if c.id in chosen]
+                                        excerpts = [c for c in excerpts if c.id in chosen]
                                 else:
                                     # Budget near limit: skip optional selector; retain only deterministic safe_evidence verified below.
                                     request.state.skipped_selection = True
@@ -895,6 +918,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             request.state.retrieval_ms = solution.retrieved_ms or 0.0
                             request.state.final_verify_ms = round((perf_counter() - fv_t0) * 1000, 2)
                         else:
+                            request.state.answer_path = "structured_plan"
                             if settings.simulated_test_provider and model.usage.requests == 0:
                                 sim_budget = deadline.budget_for(reserve_downstream=0.1, min_stage=0.1)
                                 if sim_budget is None:
@@ -940,11 +964,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 solution.answer = prefix_str + solution.answer
 
                     if g4 and solution.status in {"answered", "partial"}:
-                        if not use_external:
+                        verify_started = perf_counter()
+                        if not use_external and direct_answer is None:
                             serving.rollback()
                         if not _verify_final_citations(serving, active, solution):
                             solution = abstain("citation_verification_failed", language=plan.language)
                             final_valid = False
+                        request.state.final_verify_ms = getattr(request.state, "final_verify_ms", 0.0) + (
+                            perf_counter() - verify_started
+                        ) * 1000
 
                     remembered_products = (
                         [m.product for m in solution.matches]
@@ -998,6 +1026,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if (
                         settings.provider_mode == "live"
                         and settings.enable_grounded_generation
+                        and request.state.answer_path == "hybrid_retrieval"
                         and solution.status in {"answered", "partial", "clarification"}
                         and solution.citations
                         and model is not None
@@ -1010,39 +1039,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             try:
                                 raw_exp = model.explain_answer(
                                     question=cleaned,
-                                    language=plan.language,
-                                    status=solution.status,
                                     verified_claims=[
                                         {"text": c.text, "citation_ids": c.citation_ids}
                                         for c in solution.claims
                                     ],
-                                    citations=[
-                                        {"id": c.id, "locator": c.locator, "excerpt": c.excerpt}
-                                        for c in solution.citations
-                                    ],
-                                    traces=[
-                                        {
-                                            "product": t.product,
-                                            "kind": t.kind,
-                                            "applicable": t.applicable,
-                                            "outcome": t.outcome,
-                                            "amount": str(t.amount) if t.amount is not None else None,
-                                            "currency": t.currency,
-                                            "missing": t.missing,
-                                        }
-                                        for t in solution.traces
-                                    ],
-                                    matches=[
-                                        {
-                                            "product": m.product,
-                                            "satisfied": m.satisfied,
-                                            "unsatisfied": m.unsatisfied,
-                                            "unknown": m.unknown,
-                                            "citation_ids": m.citation_ids,
-                                        }
-                                        for m in solution.matches
-                                    ],
-                                    clarification=solution.clarification,
                                     timeout_override=explain_budget,
                                 )
                                 verified = verify_generated_explanation(
@@ -1052,23 +1052,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                     solution=solution,
                                 )
                                 if verified is not None:
-                                    gen_claims, gen_followups = verified
-                                    if plan.intent == "comparison" and solution.matches and len(solution.matches) >= 2:
-                                        row_claims = [c for c in solution.claims if " — " in c.text]
-                                        if row_claims:
-                                            solution.claims = [*gen_claims, *row_claims]
-                                            solution.answer = "\n".join(c.text for c in solution.claims)
-                                        else:
-                                            solution.claims = gen_claims
-                                            solution.answer = "\n\n".join(c.text for c in gen_claims)
-                                    else:
-                                        solution.claims = gen_claims
-                                        solution.answer = "\n\n".join(c.text for c in gen_claims)
-                                    if gen_followups:
-                                        followups = gen_followups
+                                    ordered_claims, _ = verified
+                                    # Keep the deterministic answer text, including scope and qualifications.
+                                    solution.claims = ordered_claims
                             except (ProviderUnavailable, ProviderTimeout):
                                 # Preserve verified deterministic answer cleanly on optional explanation timeout/budget limit.
                                 pass
+                            serving = fence.acquire(lock_shared=True)
+                            current_active = ready_release(serving, settings)
+                            if current_active != active or not _verify_final_citations(serving, active, solution):
+                                mark_gap("release_changed" if current_active != active else "citation_verification_failed",
+                                         intent=plan.intent, release_id=current_active)
+                                return result("abstained", abstain().answer, current_active, language=plan.language)
 
                     return result(
                         solution.status,

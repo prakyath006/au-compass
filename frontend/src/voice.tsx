@@ -1,5 +1,35 @@
 import { useEffect, useRef, useState } from 'react'
 
+async function pcmWave(clip: Blob) {
+  const sampleRate = 16000
+  const decoder = new OfflineAudioContext(1, 1, sampleRate)
+  const decoded = await decoder.decodeAudioData(await clip.arrayBuffer())
+  if (!decoded.length || decoded.duration > 20) throw new Error('Invalid audio duration')
+  const mixer = new OfflineAudioContext(1, decoded.length, sampleRate)
+  const track = mixer.createBufferSource()
+  track.buffer = decoded
+  track.connect(mixer.destination)
+  track.start()
+  const samples = (await mixer.startRendering()).getChannelData(0)
+  const wave = new ArrayBuffer(44 + samples.length * 2)
+  const header = new DataView(wave)
+  new Uint8Array(wave).set(new TextEncoder().encode('RIFF    WAVEfmt '))
+  new Uint8Array(wave).set(new TextEncoder().encode('data'), 36)
+  header.setUint32(4, wave.byteLength - 8, true)
+  header.setUint32(16, 16, true)
+  header.setUint16(20, 1, true)
+  header.setUint16(22, 1, true)
+  header.setUint32(24, sampleRate, true)
+  header.setUint32(28, sampleRate * 2, true)
+  header.setUint16(32, 2, true)
+  header.setUint16(34, 16, true)
+  header.setUint32(40, samples.length * 2, true)
+  for (let i = 0; i < samples.length; i++) {
+    header.setInt16(44 + i * 2, Math.round(Math.max(-1, Math.min(1, samples[i])) * 32767), true)
+  }
+  return new Blob([wave], { type: 'audio/wav' })
+}
+
 export function VoiceInput({ api, language, onTranscript }: { api: string; language: 'en' | 'hi' | 'hinglish'; onTranscript: (text: string) => void }) {
   const [message, setMessage] = useState('')
   const [recording, setRecording] = useState(false)
@@ -67,7 +97,7 @@ export function VoiceInput({ api, language, onTranscript }: { api: string; langu
     setPending(true)
     setMessage('Transcribing audio…')
     try {
-      const response = await fetch(`${api}/api/v1/voice`, { method: 'POST', body: audio, signal: AbortSignal.timeout(15_000) })
+      const response = await fetch(`${api}/api/v1/voice`, { method: 'POST', body: await pcmWave(audio), signal: AbortSignal.timeout(15_000) })
       const result = await response.json()
       if (response.ok && result.status === 'transcribed' && typeof result.text === 'string') {
         onTranscript(result.text)

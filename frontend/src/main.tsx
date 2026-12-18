@@ -104,7 +104,10 @@ function loadThreads(): Thread[] {
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
-    return parsed.slice(0, 15).filter(item => item && typeof item.id === 'string' && Array.isArray(item.turns))
+    const threads: Thread[] = parsed.filter(item => item && typeof item.id === 'string' && Array.isArray(item.turns))
+    return threads.map(thread => ({ ...thread, turns: thread.turns.filter(turn => turn.response) }))
+      .filter(thread => thread.turns.length > 0)
+      .slice(0, 15)
   } catch {
     return []
   }
@@ -113,10 +116,7 @@ function loadThreads(): Thread[] {
 function saveThreads(threads: Thread[]) {
   if (embedded) return
   try {
-    const clean = threads
-      .filter(thread => thread.turns.some(turn => turn.response || (turn.error && !turn.error.includes('sensitive'))))
-      .slice(0, 15)
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(clean))
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(threads.slice(0, 15)))
   } catch {
     // Ignore storage quota issues gracefully
   }
@@ -184,7 +184,7 @@ function App() {
 
   function syncThread(updatedTurns: Turn[], nextSession?: string, titleCandidate?: string) {
     if (embedded) return
-    const safeTurns = updatedTurns.filter(turn => !(turn.error && turn.error.toLowerCase().includes('sensitive')))
+    const safeTurns = updatedTurns.filter(turn => turn.response)
     if (!safeTurns.length) return
     const id = activeThreadId || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()))
     if (!activeThreadId) setActiveThreadId(id)
@@ -232,9 +232,8 @@ function App() {
           setLiveTurns(liveTurns)
           setTransientAlert('Remove sensitive information and try again.')
         } else {
-          const message = 'AU Compass could not answer right now. Please try again.'
-          const failedTurns = [...liveTurns, { ...pendingTurn, error: message }]
-          setLiveTurns(failedTurns)
+          setLiveTurns(liveTurns)
+          setTransientAlert('AU Compass could not answer right now. Please try again.')
         }
       } else if (['fixture', 'live', 'deterministic-only'].includes(data.mode) && ['answered', 'clarification', 'abstained'].includes(data.status)) {
         setSession(data.session_id)
@@ -242,10 +241,12 @@ function App() {
         setLiveTurns(completedTurns)
         syncThread(completedTurns, data.session_id, query)
       } else {
-        setLiveTurns([...liveTurns, { ...pendingTurn, error: 'The banking knowledge service is temporarily unavailable.' }])
+        setLiveTurns(liveTurns)
+        setTransientAlert('The banking knowledge service is temporarily unavailable.')
       }
     } catch {
-      setLiveTurns([...liveTurns, { ...pendingTurn, error: 'AU Compass could not reach the knowledge service. Try again.' }])
+      setLiveTurns(liveTurns)
+      setTransientAlert('AU Compass could not reach the knowledge service. Try again.')
     } finally {
       setLoading(false)
     }

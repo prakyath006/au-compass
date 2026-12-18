@@ -6,7 +6,7 @@ from time import perf_counter
 from sqlalchemy import text
 
 from app.api import Citation, Claim, ProductMatch
-from app.banking import Assessment, Execution, Truth, execute
+from app.banking import Assessment, Candidate, Execution, Scope, Truth, execute
 from app.compiler import citation_for, evidence_row
 from app.knowledge import Graph, Item, MaterialClaim, expand, indexed_products, verify_claim, verify_excerpt
 from app.model_adapters import ModelAdapter
@@ -117,7 +117,7 @@ def values_from_text(question: str, provided: Assessment | None) -> Assessment:
         "monthly_balance": r"\bmonthly (?:average )?balance (?:of |is )?(?:inr )?" + amount,
         "fixed_deposit": r"\bfixed deposit (?:of |is )?(?:inr )?" + amount,
         "max_minimum_balance": r"\bminimum balance (?:at most|up to) (?:inr )?" + amount,
-        "required_benefit": r"\b(?:with|require|need) (digital statements|branch assistance)\b",
+        "required_benefit": r"\b(?:with|require|need) (digital statements|paper statements|branch assistance)\b",
         "branch": r"\b(urban|rural) branch\b",
         "channel": r"\b(online|branch) (?:application|opening)\b",
         "customer_category": r"\b(standard|salary|senior) customer\b",
@@ -310,6 +310,40 @@ def verify_item(connection, release, item: Item, values, graph: Graph, trace=Non
         values,
         graph.evidence_ids,
     )
+
+
+def answer_direct_fact(connection, release: str, product: str, kind: str, language: str) -> Answer | None:
+    """Use the existing typed claim verifier. A known but unverifiable fact must not fall back to text."""
+    started = perf_counter()
+    items = connection.execute(text("""
+        SELECT id, payload, evidence_id, validation, approval FROM knowledge_items
+        WHERE release_id=:r AND product=:product AND kind=:kind ORDER BY id LIMIT 2
+    """), {"r": release, "product": product, "kind": kind}).mappings().all()
+    if not items:
+        return None
+    if len(items) != 1 or items[0]["validation"] != "valid" or items[0]["approval"] != "approved":
+        return abstain("insufficient_evidence", language=language)
+    row = items[0]
+    definition = Candidate.model_validate(row["payload"]).definition
+    if definition.scope != Scope():
+        return clarify("Which published conditions apply to this product?", reason="clarification_needed", language=language)
+    if definition.value is None or definition.value.amount is None:
+        return abstain("insufficient_evidence", language=language)
+    evidence_id = row["evidence_id"]
+    citation = verify_claim(connection, release, MaterialClaim(row["id"], product, kind, evidence_id, definition),
+                            Assessment(), frozenset({evidence_id}))
+    if citation is None:
+        return abstain("citation_verification_failed", language=language)
+    value = _format_amount(definition.value.amount, definition.value.unit)
+    label = {
+        ("hi", "balance"): "मासिक न्यूनतम बैलेंस",
+        ("hi", "interest"): "वार्षिक ब्याज दर",
+        ("hinglish", "balance"): "monthly minimum balance",
+        ("hinglish", "interest"): "annual interest rate",
+    }.get((language, kind))
+    answer = f"{label} {value} है।" if language == "hi" else f"{label} {value} hai." if label else citation.excerpt
+    return Answer("answered", answer, [citation], [Claim(text=answer, citation_ids=[citation.id])],
+                  rule_ms=round((perf_counter() - started) * 1000, 3))
 
 
 def reason(connection, release, products, intent, values, graph):

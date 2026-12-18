@@ -37,7 +37,7 @@ class Assessment(Model):
     channel: Channel | None = None
     customer_category: Category | None = None
     max_minimum_balance: Money | None = None
-    required_benefit: Literal["digital statements", "branch assistance"] | None = None
+    required_benefit: Literal["digital statements", "paper statements", "branch assistance"] | None = None
 
     @model_validator(mode="before")
     @classmethod

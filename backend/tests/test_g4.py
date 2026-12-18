@@ -51,7 +51,8 @@ def test_extracts_bordered_pdf_table_and_preserves_row_evidence():
     assert definition.value.amount == 3400 and definition.scope.branch == "urban"
 
 
-def test_roles_configuration_and_rate_limits():
+def test_roles_configuration_and_rate_limits(monkeypatch):
+    monkeypatch.setattr("app.main.monotonic", lambda: 60.0)
     config = Settings(
         retrieval_profile="g4-local",
         provider_mode="fixture",

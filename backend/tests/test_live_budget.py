@@ -2,10 +2,13 @@
 
 import json
 import struct
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from app.api import Citation, Claim
 from app.banking import Execution
@@ -13,8 +16,9 @@ from app.config import Settings
 from app.db import database_engine
 from app.g2_query import Answer
 from app.main import QUERY_PATH, create_app
+from app.model_adapters import ModelAdapter, ProviderTimeout
 from app.observability import BudgetExceeded, reserve_model_budget, settle_model_budget
-from app.planner import verify_generated_explanation
+from app.planner import QueryPlan, extract_operands, validate_model_plan, verify_generated_explanation
 
 
 def _wav_bytes(seconds: float, rate: int = 8000) -> bytes:
@@ -202,13 +206,118 @@ def test_verify_generated_explanation_rejects_hallucinated_numbers_and_bad_citat
     valid = json.dumps(
         {
             "summary_paragraphs": [
-                {"text": "Maple Savings requires maintaining INR 1200 monthly, and the fee is INR 40.00.", "citation_ids": ["19"]}
+                {"text": "Monthly minimum balance is INR 1200.", "citation_ids": ["19"]}
             ],
             "suggested_followups": ["Check eligibility for Maple Savings"],
         }
     )
     res = verify_generated_explanation(valid, user_query="What is Maple balance?", release_products=["maple savings"], solution=sol)
-    assert res is not None and len(res[0]) == 1 and res[1] == ["Check eligibility for Maple Savings"]
+    assert res == (sol.claims, [])
+
+
+def test_explanation_cannot_rebind_existing_claims_or_reverse_eligibility():
+    claims = [
+        Claim(text="Juniper Savings requires INR 2500.", citation_ids=["13"]),
+        Claim(text="Maple Savings requires INR 1200.", citation_ids=["19"]),
+        Claim(text="For an online application, the eligibility conditions are not satisfied.", citation_ids=["11"]),
+    ]
+    solution = Answer("answered", "", claims=claims)
+    valid = [claim.model_dump(include={"text", "citation_ids"}) for claim in claims]
+    for index, incorrect in (
+        (0, {"text": "Juniper Savings requires INR 1200.", "citation_ids": ["13"]}),
+        (0, {"text": claims[0].text, "citation_ids": ["19"]}),
+        (2, {"text": "For an online application, the eligibility conditions are satisfied.", "citation_ids": ["11"]}),
+        (2, {"text": "For a branch application, the eligibility conditions are not satisfied.", "citation_ids": ["11"]}),
+    ):
+        forged = list(valid)
+        forged[index] = incorrect
+        raw = json.dumps({"summary_paragraphs": forged, "suggested_followups": []})
+        assert verify_generated_explanation(raw, user_query="", release_products=[], solution=solution) is None
+    raw = json.dumps({"summary_paragraphs": valid[::-1], "suggested_followups": []})
+    assert verify_generated_explanation(raw, user_query="", release_products=[], solution=solution) == (claims[::-1], [])
+
+
+def test_model_plan_cannot_rebind_a_user_amount_or_swap_known_products():
+    plan = QueryPlan(intent="eligibility", language="en", products=["maple savings"], english_query="Maple eligibility")
+    base = {"intent": "eligibility", "language": "en", "english_query": "Maple eligibility", "operands": {"age": "25"}}
+    products = ["maple savings", "juniper savings"]
+    query = "Can I apply for Maple with a deposit of INR 25?"
+    result = validate_model_plan(json.dumps(base | {"product_mentions": ["maple savings"]}), query, products, plan)
+    assert result.source == "model_validated" and result.operands.age is None
+    swapped = validate_model_plan(json.dumps(base | {"product_mentions": ["juniper savings"]}), query, products, plan)
+    assert swapped.source == "rejected_model" and swapped.products == ["maple savings"]
+
+
+def test_discovery_preserves_requested_statement_format():
+    assert extract_operands("Find accounts with paper statements").required_benefit == "paper statements"
+    assert extract_operands("Find accounts with digital statements").required_benefit == "digital statements"
+
+
+@pytest.mark.parametrize("selector_times_out", [False, True])
+def test_live_query_keeps_verified_claims_after_unsafe_generation_or_selector_timeout(selector_times_out):
+    settings = Settings(
+        retrieval_profile="g4-local", provider_mode="live", allow_provider_calls=True, provider="openai",
+        embedding_model="text-embedding-3-small", generation_model="gpt-6-luna", embedding_dimensions=3,
+        openai_api_key="fixture-only-explanation-key", enable_grounded_generation=True,
+    )
+    engine = database_engine(settings)
+    with engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO chunk_embeddings (chunk_id, model, dimensions, test_only, embedding)
+            SELECT c.id, 'openai:text-embedding-3-small', 3, false, CAST('[1,0,0]' AS vector)
+            FROM serving_release_members rm JOIN chunks c ON c.source_version_id=rm.source_version_id
+            JOIN releases r ON r.id=rm.release_id WHERE r.corpus='local' AND r.active
+            ON CONFLICT DO NOTHING
+        """))
+
+    def select(_self, _query, excerpts, **_kwargs):
+        if selector_times_out:
+            raise ProviderTimeout("fixture selector timeout")
+        return [row["id"] for row in excerpts]
+
+    def explain(_self, *, verified_claims, **_kwargs):
+        return json.dumps({"summary_paragraphs": [
+            {"text": "Juniper Savings requires INR 1200.", "citation_ids": verified_claims[0]["citation_ids"]}
+        ], "suggested_followups": []})
+
+    try:
+        question = "What is a bank statement?"
+        plan = json.dumps({"intent": "information", "language": "en", "english_query": question})
+        with (patch("app.model_adapters.OpenAI", return_value=object()),
+              patch.object(ModelAdapter, "plan_query", return_value=plan),
+              patch.object(ModelAdapter, "embed", return_value=[[1, 0, 0]]),
+              patch.object(ModelAdapter, "select_evidence", autospec=True, side_effect=select) as selector,
+              patch.object(ModelAdapter, "explain_answer", autospec=True, side_effect=explain) as generator):
+            with TestClient(create_app(settings)) as client:
+                response = client.post(QUERY_PATH, json={"query": question})
+        assert response.status_code == 200 and response.json()["status"] == "answered"
+        assert "posted transactions" in response.json()["answer"] and "Juniper" not in response.json()["answer"]
+        assert response.json()["citations"] and selector.call_count == generator.call_count == 1
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM chunk_embeddings WHERE model='openai:text-embedding-3-small' AND dimensions=3"))
+        engine.dispose()
+
+
+def test_concurrent_budget_reservations_cannot_both_pass_cap():
+    engine = database_engine(Settings())
+    corpus = "approved"
+    try:
+        def reserve(_):
+            try:
+                reserve_model_budget(engine, corpus, Decimal("0.60"), Decimal("1.00"))
+            except BudgetExceeded:
+                return False
+            return True
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(reserve, range(2))) == [False, True]
+    finally:
+        from sqlalchemy import text
+
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM model_budget_ledger WHERE corpus=:corpus"), {"corpus": corpus})
+        engine.dispose()
 
 
 def test_voice_duration_limit_rejects_oversized_wav_without_calling_openai():
