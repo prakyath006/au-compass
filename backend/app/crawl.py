@@ -5,10 +5,10 @@ import re
 import socket
 import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from threading import Lock
-from typing import Literal
+from typing import Callable, Literal
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -193,8 +193,14 @@ class NetworkTransport:
         if manifest.corpus != "approved" or not enabled:
             raise CrawlError("live crawling is disabled")
         self.manifest = manifest
+        self.direct_inventory = not manifest.sitemap_seeds
+        self.stopped = False
+        if self.direct_inventory and (manifest.workers != 1 or manifest.retries != 0):
+            raise CrawlError("Direct network inventories require one worker and zero retries")
 
     def __call__(self, url: str) -> Response:
+        if self.stopped:
+            raise CrawlError("Direct network inventory stopped after an access denial or rate limit")
         host = urlsplit(url).hostname
         destination = httpx.URL(url).copy_with(host=public_ip(host))
         deadline = time.monotonic() + self.manifest.timeout_seconds
@@ -209,6 +215,10 @@ class NetworkTransport:
                 ) as reply,
             ):
                 headers = dict(reply.headers)
+                if self.direct_inventory and (reply.status_code in {401, 403, 407, 429, 451}
+                                              or headers.get("cf-mitigated")):
+                    self.stopped = True
+                    return Response(403 if reply.status_code == 200 else reply.status_code, headers)
                 if reply.status_code != 200:
                     return Response(reply.status_code, headers)
                 if headers.get("content-encoding", "identity").lower() != "identity":
@@ -218,6 +228,12 @@ class NetworkTransport:
                     if time.monotonic() > deadline or len(body) + len(part) > self.manifest.max_bytes:
                         raise CrawlError("response time or size limit exceeded")
                     body.extend(part)
+                if self.direct_inventory and headers.get("content-type", "").startswith("text/html") and re.search(
+                    rb"<title>\s*(?:just a moment|attention required|access denied|request blocked)|_cf_chl_opt|/cdn-cgi/challenge-platform/",
+                    body, re.IGNORECASE,
+                ):
+                    self.stopped = True
+                    return Response(403, headers | {"cf-mitigated": "challenge-markup"})
                 return Response(200, headers, bytes(body))
         except httpx.TimeoutException:
             raise TimeoutError from None
@@ -237,10 +253,21 @@ class Attempt:
     media: str = ""
     retrieved_at: datetime | None = None
     extracted: bool = False
+    capture_method: str | None = None
+    declared_effective_date: date | None = None
+    inventory_category: str | None = None
+
+
+def approved_transport(manifest: Manifest, *, enabled: bool, chromium: bool = False):
+    if chromium:
+        from app.browser_crawl import ChromiumTransport
+
+        return ChromiumTransport(manifest, enabled=enabled)
+    return NetworkTransport(manifest, enabled=enabled)
 
 
 class Crawler:
-    def __init__(self, manifest: Manifest, transport: FixtureTransport | NetworkTransport):
+    def __init__(self, manifest: Manifest, transport: Callable[[str], Response]):
         self.manifest = manifest
         self.transport = transport
         self.robots: dict[str, Protego | str] = {}

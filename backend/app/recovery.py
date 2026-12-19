@@ -34,6 +34,7 @@ class Checkpoint(BaseModel):
     release: str | None
     invalidations: frozenset[str]
     rejected_releases: frozenset[str]
+    inventory_mode: Literal["network", "offline"] = "network"
 
 
 def normalized(row):
@@ -134,7 +135,7 @@ class RecoveryStore:
             (payload, hashlib.sha256(payload.encode()).hexdigest()),
         )
 
-    def initialise(self):
+    def initialise(self, *, offline=False):
         if self.path is None:
             raise RecoveryUnavailable("Independent safety store is unconfigured")
         try:
@@ -149,6 +150,7 @@ class RecoveryStore:
             release=None,
             invalidations=frozenset(),
             rejected_releases=frozenset(),
+            inventory_mode="offline" if offline else "network",
         )
         with self._transaction(write=True) as db:
             db.execute(
@@ -190,8 +192,8 @@ def matches(conn, record):
     )
 
 
-def require_ready(conn, record):
-    if record.phase != "ready" or not matches(conn, record):
+def require_ready(conn, record, *, offline=False):
+    if record.phase != "ready" or (record.inventory_mode == "offline") != offline or not matches(conn, record):
         raise RecoveryUnavailable("Approved serving is blocked by the recovery fence")
 
 
@@ -211,8 +213,10 @@ def persist_database_checkpoint(conn, record, *, reconcile=False):
     )
 
 
-def begin_recovery(engine, store, *, initialise=False):
+def begin_recovery(engine, store, *, initialise=False, offline=False):
     """Fence a verified restore. Explicit initialisation is limited to a pristine approved corpus."""
+    if offline and not initialise:
+        raise RecoveryUnavailable("Offline bootstrap is only available for a pristine database")
     with engine.begin() as conn:
         conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SAFETY_LOCK})
         if initialise:
@@ -227,7 +231,7 @@ def begin_recovery(engine, store, *, initialise=False):
                 ).scalar_one()
             ):
                 raise RecoveryUnavailable("A new safety store requires a pristine approved corpus")
-            pending = store.initialise()
+            pending = store.initialise(offline=offline)
         else:
             with store.guard() as previous:
                 pass
@@ -245,7 +249,8 @@ def begin_recovery(engine, store, *, initialise=False):
         )
         store.replace(pending, reconciled)
         persist_database_checkpoint(conn, reconciled, reconcile=True)
-    store.replace(reconciled, reconciled.model_copy(update={"phase": "recovering"}))
+    # A pristine offline corpus has no history to recover. The empty ready fence serves no release.
+    store.replace(reconciled, reconciled.model_copy(update={"phase": "ready" if offline else "recovering"}))
 
 
 def main():
@@ -254,6 +259,7 @@ def main():
     parser = argparse.ArgumentParser(description="Manage the independent approved recovery fence")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("initialise")
+    sub.add_parser("initialise-offline")
     sub.add_parser("begin")
     sub.add_parser("status")
     sub.add_parser("complete").add_argument("release")
@@ -261,6 +267,8 @@ def main():
     settings = Settings()
     if settings.retrieval_profile != "g4-approved":
         parser.error("Use the g4-approved deployment profile")
+    if args.command == "initialise-offline" and settings.offline_data_dir is None:
+        parser.error("Set COMPASS_OFFLINE_DATA_DIR before initialising an offline corpus")
     engine = database_engine(settings)
     store = RecoveryStore(settings.recovery_store)
     try:
@@ -276,11 +284,13 @@ def main():
                             "phase": record.phase,
                             "revision": record.revision,
                             "database_matches": matches(conn, record),
+                            "inventory_mode": record.inventory_mode,
                         }
                     )
                 )
         else:
-            begin_recovery(engine, store, initialise=args.command == "initialise")
+            begin_recovery(engine, store, initialise=args.command in {"initialise", "initialise-offline"},
+                           offline=args.command == "initialise-offline")
     except (ValueError, SQLAlchemyError) as error:
         if isinstance(error, SQLAlchemyError):
             parser.exit(1, "Recovery database operation failed\n")

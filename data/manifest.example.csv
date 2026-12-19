@@ -1,0 +1,6 @@
+url,local_path,retrieved_at,category,content_type
+https://banking.example.invalid/savings/terms,snapshots/savings.html,2026-01-01T08:30:00Z,savings,text/html
+https://banking.example.invalid/deposits/rates,snapshots/fixed-deposits.html,2026-01-01T08:30:00Z,fixed_deposits,text/html
+https://banking.example.invalid/cards/terms,snapshots/card.html,2026-01-01T08:30:00Z,credit_cards,text/html
+https://banking.example.invalid/savings/charges.pdf,snapshots/charges.pdf,2026-01-01T08:30:00Z,charges,application/pdf
+https://banking.example.invalid/support/faqs,snapshots/faqs.html,2026-01-01T08:30:00Z,faqs,text/html

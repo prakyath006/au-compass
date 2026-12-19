@@ -108,7 +108,16 @@ temp/
 /data/raw/
 /data/processed/
 /data/generated/
-/data/snapshots/
+/data/*
+!/data/README.md
+!/data/manifest.example.csv
+!/data/approved-sources.example.json
+!/data/snapshots/
+!/data/sitemaps/
+/data/snapshots/*
+!/data/snapshots/.gitkeep
+/data/sitemaps/*
+!/data/sitemaps/.gitkeep
 /evaluation/reports/generated/
 /evaluation/private/
 

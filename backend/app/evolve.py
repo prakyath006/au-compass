@@ -22,7 +22,8 @@ from app.compiler import (
 from app.config import Settings
 from app.content import activate_release_members, ingest_content
 from app.conversation import cleanup_sessions
-from app.crawl import Crawler, FixtureTransport, Manifest, NetworkTransport
+from app.crawl import Crawler, FixtureTransport, Manifest, approved_transport
+from app.snapshot_crawl import CsvSnapshotInventory, SnapshotInventory
 from app.db import database_engine
 from app.g2_seed import fixture_crawler
 from app.intake import proposes
@@ -510,7 +511,7 @@ def structured_changes(conn, base, candidate):
     ]
 
 
-def work_once(engine, supply: Callable[[str], Crawler], corpus="local", *, store=None):
+def work_once(engine, supply: Callable[[str], Crawler | SnapshotInventory], corpus="local", *, store=None):
     lock = WORKER_LOCK if corpus == "local" else 7260335
     store = (store or RecoveryStore(None)) if corpus == "approved" else None
     with engine.connect() as worker:
@@ -547,17 +548,26 @@ def work_once(engine, supply: Callable[[str], Crawler], corpus="local", *, store
                     text("UPDATE refresh_jobs SET state='running',started_at=now() WHERE id=:id"),
                     {"id": identifier},
                 )
+            crawler = supply(job.scenario)
+            if crawler.manifest.corpus != corpus or (corpus == "approved" and job.scenario != "inventory"):
+                raise TransitionError("Refresh job does not match the configured corpus")
             if store:
                 with worker.begin():
                     worker.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SAFETY_LOCK})
                     with store.guard() as current:
                         if current.phase == "pending" or not matches(worker, current):
                             raise RecoveryUnavailable("Approved refresh requires recovery reconciliation")
+                        if isinstance(crawler, CsvSnapshotInventory):
+                            if current.inventory_mode != "offline" or current.phase != "ready":
+                                raise TransitionError("CSV imports require a ready independent offline fence")
+                        elif current.inventory_mode == "offline":
+                            raise TransitionError("An offline corpus accepts only approved CSV snapshots")
+                        elif isinstance(crawler, SnapshotInventory) and (
+                            current.phase != "recovering" or corpus_release(worker, corpus)
+                        ):
+                            raise TransitionError("Snapshot review requires a separate unactivated approved corpus")
                     pending = next_revision(current)
                     store.replace(current, pending)
-            crawler = supply(job.scenario)
-            if crawler.manifest.corpus != corpus or (corpus == "approved" and job.scenario != "inventory"):
-                raise TransitionError("Refresh job does not match the configured corpus")
             ingestion = ingest_content(engine, crawler.manifest, crawler, stage_only=True)
             candidate = ingestion["release"]
             with worker.begin():
@@ -581,7 +591,11 @@ def work_once(engine, supply: Callable[[str], Crawler], corpus="local", *, store
                     store.replace(pending, recorded)
                     persist_database_checkpoint(worker, recorded)
                 impact["coverage"] = ingestion["document_coverage"]
-                if candidate == active or not any(c["kind"] != "formatting" for c in impact["changes"]):
+                if isinstance(crawler, CsvSnapshotInventory):
+                    impact.update({key: ingestion[key] for key in ("inventory_mode", "by_category", "local_sitemaps")})
+                if candidate == active or not any(
+                    c["kind"] != "formatting" or isinstance(crawler, CsvSnapshotInventory) for c in impact["changes"]
+                ):
                     candidate = None
                 worker.execute(
                     text("""
@@ -695,6 +709,28 @@ def recovery_inventory_verified(conn, release, reconciled_at):
     ).scalar_one()
 
 
+def offline_inventory_verified(conn, release):
+    """Require the latest complete offline run and a fresh, indexed capture for every release member."""
+    return conn.execute(text("""
+        SELECT EXISTS (
+            SELECT 1 FROM refresh_jobs j JOIN crawl_runs r ON r.id=j.crawl_run AND r.corpus='approved'
+            WHERE j.id=(SELECT latest.id FROM refresh_jobs latest WHERE latest.corpus='approved' AND latest.scenario='inventory'
+                        ORDER BY latest.created_at DESC, latest.id DESC LIMIT 1)
+              AND j.state='complete' AND j.impact->>'inventory_mode'='offline_csv' AND r.release_id=:release
+              AND EXISTS (SELECT 1 FROM release_members m WHERE m.release_id=:release)
+              AND NOT EXISTS (
+                SELECT 1 FROM release_members m WHERE m.release_id=:release AND NOT EXISTS (
+                    SELECT 1 FROM crawl_attempts a JOIN serving_release_members f ON f.release_id=m.release_id
+                      AND f.source_version_id=a.source_version_id
+                    WHERE a.run_id=r.id AND a.source_version_id=m.source_version_id AND a.kind='document'
+                      AND a.status='indexed' AND a.reason='approved offline CSV snapshot' AND a.request_count=0
+                      AND a.fetched_at BETWEEN now()-INTERVAL '24 hours' AND now()
+                )
+              )
+        )
+    """), {"release": release}).scalar_one()
+
+
 def activate(engine, release, *, rollback=False, corpus="local", actor="local-admin", store=None, recovery=False):
     store = (store or RecoveryStore(None)) if corpus == "approved" else None
     if recovery and (not store or rollback):
@@ -710,6 +746,10 @@ def activate(engine, release, *, rollback=False, corpus="local", actor="local-ad
                     raise RecoveryUnavailable("Approved activation is blocked by the recovery fence")
                 if release in record.rejected_releases:
                     raise TransitionError("Release has an independently recorded rejection")
+            if record.inventory_mode == "offline" and (
+                recovery or rollback or not offline_inventory_verified(conn, release)
+            ):
+                raise TransitionError("Offline activation requires the latest complete, fresh, reviewed snapshot inventory")
             if recovery and not recovery_inventory_verified(conn, release, database_checkpoint(conn).reconciled_at):
                 raise TransitionError("A complete fresh authorised inventory is required for this release")
         target = (
@@ -780,22 +820,41 @@ def main():
     parser.add_argument("fixtures", type=Path, nargs="?")
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--once", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--chromium", action="store_true", help="Use Chromium for one approved inventory job")
+    mode.add_argument("--snapshots", type=Path, help="Compile a supplied snapshot bundle in an isolated approved corpus")
     parser.add_argument("--interval", type=int, default=86400, choices=range(1, 86401), metavar="1..86400")
     args = parser.parse_args()
+    if (args.chromium or args.snapshots) and (not args.manifest or not args.once):
+        parser.error("Chromium and snapshot intake require an approved manifest and --once")
     settings = Settings()
+    if settings.offline_data_dir is not None and (not args.manifest or args.chromium or args.snapshots or args.fixtures):
+        parser.error("Offline operation requires the approved --manifest and uses COMPASS_OFFLINE_DATA_DIR")
     if args.manifest:
         manifest = Manifest.model_validate_json(args.manifest.read_text(encoding="utf-8"))
+        snapshots = None
         if manifest.corpus == "approved":
             if settings.retrieval_profile != "g4-approved" or args.fixtures:
                 parser.error("Approved refresh requires g4-approved and no fixture directory")
-            transport = NetworkTransport(manifest, enabled=os.getenv("COMPASS_ALLOW_LIVE_CRAWL") == "1")
-        elif args.fixtures:
+            if settings.offline_data_dir is not None:
+                pass  # CSV inventory is loaded after an administrator queues each import.
+            elif args.snapshots:
+                if (os.getenv("COMPASS_ALLOW_LIVE_CRAWL") == "1" or settings.provider_mode != "deterministic-only"
+                        or settings.allow_provider_calls or settings.allow_speech_calls):
+                    parser.error("Snapshot review requires deterministic-only mode and all external calls disabled")
+                snapshots = SnapshotInventory(manifest, args.snapshots)
+            else:
+                transport = approved_transport(manifest, enabled=os.getenv("COMPASS_ALLOW_LIVE_CRAWL") == "1",
+                                               chromium=args.chromium)
+        elif args.fixtures and not (args.chromium or args.snapshots):
             transport = FixtureTransport(args.fixtures, manifest.max_bytes)
         else:
             parser.error("Local inventory requires a fixture directory")
 
         def supply(_):
-            return Crawler(manifest, transport)
+            if settings.offline_data_dir is not None:
+                return CsvSnapshotInventory(manifest, settings.offline_data_dir)
+            return snapshots if snapshots is not None else Crawler(manifest, transport)
 
         corpus, scenario = manifest.corpus, "inventory"
     else:
@@ -810,7 +869,8 @@ def main():
     store = RecoveryStore(settings.recovery_store) if corpus == "approved" else None
     try:
         while True:
-            schedule(engine, args.interval, scenario, corpus)
+            if settings.offline_data_dir is None:
+                schedule(engine, args.interval, scenario, corpus)
             work_once(engine, supply, corpus, store=store)
             if args.once:
                 break

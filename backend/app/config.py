@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     admin_token: SecretStr | None = None
     admin_role_tokens: dict[str, SecretStr] = Field(default_factory=dict)
     recovery_store: Path | None = None
+    offline_data_dir: Path | None = None
+    allow_live_crawl: bool = False
     allow_speech_calls: bool = False
     speech_model: str = ""
     query_requests_per_minute: int = Field(default=60, ge=1, le=300)
@@ -69,6 +71,16 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = None
     aws_region: str = ""
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+    @model_validator(mode="after")
+    def verify_offline_profile(self):
+        if self.offline_data_dir is not None and (
+            self.retrieval_profile != "g4-approved" or self.provider_mode != "deterministic-only"
+            or self.allow_live_crawl or self.allow_provider_calls or self.allow_speech_calls
+            or self.simulated_test_provider
+        ):
+            raise ValueError("Offline data requires g4-approved deterministic-only with all external calls disabled")
+        return self
 
     @field_validator("database_url")
     @classmethod

@@ -1,0 +1,28 @@
+# Apply after compose.yaml, compose.release.yaml and compose.approved.yaml.
+services:
+  backend:
+    environment: &offline
+      COMPASS_OFFLINE_DATA_DIR: /offline
+      COMPASS_RETRIEVAL_PROFILE: g4-approved
+      COMPASS_PROVIDER_MODE: deterministic-only
+      COMPASS_ALLOW_LIVE_CRAWL: "0"
+      COMPASS_ALLOW_PROVIDER_CALLS: "false"
+      COMPASS_ALLOW_SPEECH_CALLS: "false"
+      COMPASS_SIMULATED_TEST_PROVIDER: "false"
+  initialise:
+    environment: *offline
+  frontend:
+    ports: !override ["127.0.0.1:${COMPASS_OFFLINE_WEB_PORT:-55191}:80"]
+  worker:
+    environment: *offline
+    command: ["python", "-m", "app.evolve", "--manifest", "/runtime/manifest.json"]
+    volumes:
+      - type: bind
+        source: ${COMPASS_OFFLINE_HOST_DATA_DIR:?Set the private data directory}
+        target: /offline
+        read_only: true
+        bind:
+          create_host_path: false
+networks:
+  default:
+    internal: true

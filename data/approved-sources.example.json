@@ -1,0 +1,22 @@
+{
+  "corpus": "approved",
+  "approval_reference": "Synthetic example only",
+  "domains": ["banking.example.invalid"],
+  "document_seeds": [
+    "https://banking.example.invalid/savings/terms",
+    "https://banking.example.invalid/deposits/rates",
+    "https://banking.example.invalid/cards/terms",
+    "https://banking.example.invalid/savings/charges.pdf",
+    "https://banking.example.invalid/support/faqs"
+  ],
+  "document_rules": [
+    {"url": "https://banking.example.invalid/savings/terms", "product": "example savings", "category": "savings", "authority": "product-page"},
+    {"url": "https://banking.example.invalid/deposits/rates", "product": "example fixed deposit", "category": "deposit", "authority": "published-terms"},
+    {"url": "https://banking.example.invalid/cards/terms", "product": "example card", "authority": "product-page"},
+    {"url": "https://banking.example.invalid/savings/charges.pdf", "product": "example savings", "category": "savings", "authority": "fee-schedule"},
+    {"url": "https://banking.example.invalid/support/faqs", "authority": "policy"}
+  ],
+  "max_urls": 5,
+  "workers": 1,
+  "retries": 0
+}

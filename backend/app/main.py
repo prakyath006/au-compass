@@ -484,7 +484,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 self.locked = True
                 if approved:
                     record = self.recovery_guard.enter_context(RecoveryStore(settings.recovery_store).guard())
-                    require_ready(self.connection, record)
+                    require_ready(self.connection, record, offline=settings.offline_data_dir is not None)
             return self.connection
 
         def release(self) -> None:

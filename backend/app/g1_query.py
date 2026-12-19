@@ -29,7 +29,7 @@ def check_mode(settings):
 def ready_release(connection, settings):
     if settings.retrieval_profile.endswith("-approved"):
         with RecoveryStore(settings.recovery_store).guard() as record:
-            require_ready(connection, record)
+            require_ready(connection, record, offline=settings.offline_data_dir is not None)
     release = corpus_release(connection, settings.retrieval_profile.split("-", 1)[1])
     if (
         release

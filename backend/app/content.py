@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import json
+from datetime import timedelta
 import os
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -18,11 +19,13 @@ from app.crawl import (
     CrawlError,
     FixtureTransport,
     Manifest,
-    NetworkTransport,
+    approved_transport,
     canonical_url,
 )
 from app.db import database_engine
 from app.extraction import IncompleteDocument, ParsedDocument, Section, parse_html, parse_pdf
+from app.recovery import database_checkpoint
+from app.snapshot_crawl import CsvSnapshotInventory, SnapshotInventory
 
 PARSER_VERSION = "g1-1"
 
@@ -66,7 +69,7 @@ def resume_documents(engine, manifest, run):
 def ingest_content(
     engine: Engine,
     manifest: Manifest,
-    crawler: Crawler,
+    crawler: Crawler | SnapshotInventory,
     *,
     stage_only: bool = False,
     resume: UUID | None = None,
@@ -107,6 +110,8 @@ def ingest_content(
                 if attempt.media == "application/pdf"
                 else parse_html(attempt.body, attempt.canonical)
             )
+            if attempt.declared_effective_date is not None and attempt.declared_effective_date != parsed_document.effective_date:
+                raise IncompleteDocument("Supplied effective date does not match the document evidence")
             attempt.extracted = True
             return attempt, parsed_document, digest
         except IncompleteDocument as error:
@@ -142,6 +147,19 @@ def ingest_content(
         for url, (document, digest, attempt_index) in parsed.items():
             attempt = attempts[attempt_index]
             rule = manifest.permit(url, "document")
+            if isinstance(crawler, CsvSnapshotInventory):
+                latest = connection.execute(text("""
+                    SELECT v.content_hash, GREATEST(v.fetched_at, MAX(a.fetched_at)) AS captured
+                    FROM sources s JOIN source_versions v ON v.source_id=s.id
+                    LEFT JOIN crawl_attempts a ON a.source_version_id=v.id AND a.status='indexed'
+                    WHERE s.canonical_url=:url AND s.approved_scope='approved'
+                    GROUP BY v.id ORDER BY captured DESC, v.id DESC LIMIT 1
+                """), {"url": url}).one_or_none()
+                if latest and (attempt.retrieved_at < latest.captured or (
+                    attempt.retrieved_at == latest.captured and digest != latest.content_hash
+                )):
+                    attempt.status, attempt.reason = "failed", "capture predates or conflicts with the latest recorded capture"
+                    continue
             source = connection.execute(
                 text("""
                 INSERT INTO sources (canonical_url, title, approved_scope) VALUES (:url, :title, :scope)
@@ -164,6 +182,10 @@ def ingest_content(
                 "context": rule.context,
                 "sections": [asdict(section) for section in document.sections],
             }
+            if attempt.capture_method:
+                snapshot["capture_method"] = attempt.capture_method
+            if attempt.inventory_category:
+                snapshot["inventory_category"] = attempt.inventory_category
             if rule.category:
                 snapshot["category"] = rule.category
             if rule.authority != "unspecified":
@@ -224,9 +246,18 @@ def ingest_content(
                     connection.execute(text("INSERT INTO evidence (chunk_id) VALUES (:id)"), {"id": chunk})
             versions[url] = version
             attempt.status = "indexed"
+            if isinstance(crawler, CsvSnapshotInventory):
+                attempt.reason = "approved offline CSV snapshot"
 
         release = None
-        if versions and not any(a.status in {"failed", "incomplete"} for a in attempts):
+        complete = True
+        if isinstance(crawler, CsvSnapshotInventory):
+            checked_at = connection.execute(text("SELECT now()")).scalar_one()
+            complete = len(versions) == len(urls) and all(
+                checked_at - timedelta(hours=24) <= attempts[parsed[url][2]].retrieved_at <= checked_at
+                for url in versions
+            )
+        if versions and complete and not any(a.status in {"failed", "incomplete"} for a in attempts):
             # IDs hash the immutable members, independently of database identity values and crawl timestamps.
             members = [(url, parsed[url][1]) for url in sorted(versions)]
             release = manifest.corpus + "-" + hashlib.sha256(json.dumps(members).encode()).hexdigest()
@@ -270,11 +301,29 @@ def ingest_content(
                     "fetched": a.retrieved_at,
                     "extracted": a.extracted,
                 }
-                for a in attempts
+                for a in sorted(attempts, key=lambda attempt: attempt.status == "duplicate")
             ],
         )
     documents = [a for a in attempts if a.kind == "document"]
+    supplied = {}
+    if isinstance(crawler, SnapshotInventory):
+        supplied["supplied"] = sum(a.extracted and a.capture_method == "supplied_snapshot" for a in documents)
+    offline = {}
+    if isinstance(crawler, CsvSnapshotInventory):
+        offline = {
+            "inventory_mode": "offline_csv",
+            "local_sitemaps": crawler.discovery,
+            "by_category": {category: {
+                "documents": sum(a.status == "indexed" and a.inventory_category == category for a in documents),
+                "chunks": sum(len(parsed[url][0].sections) for url in versions
+                              if attempts[parsed[url][2]].inventory_category == category),
+                "duplicates": sum(a.status == "duplicate" and a.inventory_category == category for a in documents),
+                "rejected": sum(a.status in {"failed", "incomplete"} and a.inventory_category == category
+                                for a in documents),
+            } for category in sorted({entry.category for entry in crawler.entries.values()})},
+        }
     return {
+        **offline,
         "run_id": str(run_id),
         "corpus": manifest.corpus,
         "release": release,
@@ -283,6 +332,7 @@ def ingest_content(
         "sources": len(versions),
         "chunks": sum(len(parsed[url][0].sections) for url in versions),
         "document_coverage": {
+            **supplied,
             "discovered": len(urls),
             "fetched": sum(a.retrieved_at is not None and a.requests > 0 for a in documents),
             "reused": sum(a.reason == "resumed recent indexed version" for a in documents),
@@ -310,25 +360,51 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Discover and ingest an explicitly scoped corpus.")
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--fixtures", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--chromium", action="store_true", help="Use the bounded Chromium transport for an approved canary")
+    mode.add_argument("--snapshots", type=Path, help="Stage an authorised local snapshot bundle without network access")
+    mode.add_argument("--offline-dir", type=Path, help="Stage local data/manifest.csv and data/snapshots")
     parser.add_argument(
         "--resume", type=UUID, help="Reuse indexed documents from a recent failed run of the same manifest"
     )
     args = parser.parse_args()
+    settings = Settings()
+    offline = args.offline_dir or settings.offline_data_dir
+    if settings.offline_data_dir is not None and (args.chromium or args.snapshots or args.fixtures):
+        parser.error("The offline deployment accepts only CSV snapshot intake")
+    if (args.chromium or args.snapshots or offline) and args.resume:
+        parser.error("This intake mode cannot resume another transport's run")
     manifest = Manifest.model_validate_json(args.manifest.read_text(encoding="utf-8"))
-    if manifest.corpus == "local":
-        if args.fixtures is None:
+    if offline:
+        if (args.chromium or args.fixtures or args.snapshots or settings.provider_mode != "deterministic-only"
+                or settings.allow_live_crawl or settings.allow_provider_calls or settings.allow_speech_calls
+                or settings.simulated_test_provider):
+            parser.error("Offline CSV staging requires all external calls disabled")
+        crawler = CsvSnapshotInventory(manifest, offline)
+    elif args.snapshots:
+        if args.fixtures is not None or os.getenv("COMPASS_ALLOW_LIVE_CRAWL") == "1":
+            parser.error("Snapshot intake requires the live crawler and fixture transport to be disabled")
+        crawler = SnapshotInventory(manifest, args.snapshots)
+    elif manifest.corpus == "local":
+        if args.fixtures is None or args.chromium:
             parser.error("Local corpus requires a fixture transport directory")
-        transport = FixtureTransport(args.fixtures, manifest.max_bytes)
+        crawler = Crawler(manifest, FixtureTransport(args.fixtures, manifest.max_bytes))
     else:
         if args.fixtures is not None:
             parser.error("Approved corpus cannot use fixture transport")
-        transport = NetworkTransport(manifest, enabled=os.getenv("COMPASS_ALLOW_LIVE_CRAWL") == "1")
-    engine = database_engine(Settings())
+        transport = approved_transport(manifest, enabled=os.getenv("COMPASS_ALLOW_LIVE_CRAWL") == "1",
+                                       chromium=args.chromium)
+        crawler = Crawler(manifest, transport)
+    engine = database_engine(settings)
     try:
+        if offline:
+            with engine.connect() as connection:
+                if database_checkpoint(connection) is not None:
+                    parser.error("Use an administrator import for an offline database with a serving fence")
         result = ingest_content(
             engine,
             manifest,
-            Crawler(manifest, transport),
+            crawler,
             stage_only=manifest.corpus == "approved",
             resume=args.resume,
         )
