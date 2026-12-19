@@ -63,6 +63,26 @@ def corpus_release(connection: Connection, corpus: str) -> str | None:
     ).scalar_one_or_none()
 
 
+def exact_faq(connection: Connection, release: str, question: str, products: list[str] | None) -> Citation | None:
+    """Find a single complete question/answer pair from the saved FAQ extractor."""
+    rows = connection.execute(
+        text("""
+            SELECT CAST(e.id AS text) AS id, s.canonical_url AS url, v.snapshot->>'title' AS title,
+                   c.body AS excerpt, v.content_hash AS source_version, c.locator, v.fetched_at AS checked_at
+        """ + _IN_SCOPE + """
+            AND r.active AND v.snapshot->>'inventory_category'='faqs'
+            AND c.locator LIKE 'FAQ / Question %' AND strpos(c.body, chr(10)) > 0
+            AND lower(rtrim(split_part(c.body, chr(10), 1), ' ?.।!')) = :question
+            AND (cardinality(CAST(:products AS text[])) = 0 OR c.product=ANY(CAST(:products AS text[])))
+            ORDER BY e.id LIMIT 2
+        """),
+        {"release": release, "question": question.lower().strip().rstrip(" ?.।!"), "products": products or []},
+    ).mappings().all()
+    if len(rows) != 1 or contains_model_instructions(rows[0]["excerpt"]):
+        return None
+    return Citation.model_validate(dict(rows[0]))
+
+
 def reciprocal_rank_fusion(rankings: list[list[int]], constant: int = 60) -> list[int]:
     if constant < 1:
         raise ValueError("RRF constant must be positive")

@@ -32,6 +32,7 @@ from app.db import database_engine
 from app.g1_query import answer_g1, check_mode, ready_release
 from app.g2_query import (
     answer_direct_fact,
+    answer_exact_faq,
     abstain,
     answer_g2,
     clarify,
@@ -637,10 +638,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
                 request.state.plan_ms = round((perf_counter() - plan_t0) * 1000, 2)
                 direct_answer = None
+                direct_path = "verified_structured_fact"
                 if g4 and not settings.simulated_test_provider:
                     kind = direct_fact_kind(cleaned, plan, resolution)
                     if kind and plan.products[0] not in suspended:
                         direct_answer = answer_direct_fact(phase1, active, plan.products[0], kind, plan.language, plan.operands)
+                    if (direct_answer is None and settings.offline_data_dir is not None and plan.intent == "information"
+                            and plan.unknown_product_mention and not plan.policy_blocked):
+                        direct_answer = answer_exact_faq(phase1, active, cleaned, plan.products)
+                        direct_path = "local_retrieval"
                 if use_external and direct_answer is None:
                     fence.release()
                 request.state.db_phase1_ms = round((perf_counter() - db1_t0) * 1000, 2)
@@ -724,7 +730,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         )
 
                     # Explicit unknown product: abstain cleanly with zero unrelated evidence.
-                    if plan.unknown_product_mention:
+                    if plan.unknown_product_mention and direct_answer is None:
                         mark_gap(
                             "missing_source",
                             product=plan.unknown_product_mention,
@@ -761,7 +767,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         )
 
                     # Policy refusal or unsupported domain.
-                    if plan.policy_blocked or plan.intent == "out_of_scope":
+                    if plan.policy_blocked or (
+                        plan.intent == "out_of_scope" and (direct_answer is None or direct_answer.status != "answered")
+                    ):
                         gap_code = "policy_refusal" if plan.policy_blocked else "unsupported_banking_domain"
                         mark_gap(
                             gap_code,
@@ -798,7 +806,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if direct_answer is not None:
                         serving = phase1
                         solution = direct_answer
-                        request.state.answer_path = "verified_structured_fact"
+                        request.state.answer_path = direct_path
                         request.state.rule_ms = solution.rule_ms or 0.0
                     elif not use_external:
                         serving = phase1

@@ -10,7 +10,8 @@ from app.banking import Assessment, Candidate, Execution, Truth, applicability, 
 from app.compiler import citation_for, evidence_row
 from app.knowledge import Graph, Item, MaterialClaim, expand, indexed_products, verify_claim, verify_excerpt
 from app.model_adapters import ModelAdapter
-from app.search import corpus_release, safe_evidence, search
+from app.search import Candidate as SearchCandidate
+from app.search import corpus_release, exact_faq, safe_evidence, search
 
 
 @dataclass
@@ -714,6 +715,16 @@ def discovery(
     )
 
 
+def answer_exact_faq(connection, release, question, products=None):
+    faq = exact_faq(connection, release, question, products)
+    if faq and safe_evidence([SearchCandidate(faq, "", "", True)], question) and verify_excerpt(
+        connection, release, faq, frozenset({int(faq.id)})
+    ):
+        reply = faq.excerpt.split("\n", 1)[1].removesuffix(" See All")
+        return Answer("answered", reply, [faq], [Claim(text=reply, citation_ids=[faq.id])])
+    return None
+
+
 def answer_g2(
     connection,
     question,
@@ -743,6 +754,9 @@ def answer_g2(
         return release, abstain("policy_refusal")
     intent = route(lowered, explicit)
     if intent == "information":
+        if settings.provider_mode == "deterministic-only":
+            if faq_answer := answer_exact_faq(connection, release, question, explicit_products):
+                return release, faq_answer
         provider = provider_override or (
             ModelAdapter(settings, engine=connection.engine, corpus=corpus)
             if settings.provider_mode == "live"

@@ -159,6 +159,11 @@ def test_reviewed_rules_through_customer_and_admin_api(tmp_path):
     from test_offline_inventory import OPERATORS, prepare
 
     manifest, rows = prepare(tmp_path)
+    card_url = rows[2]["url"]
+    manifest = manifest.model_copy(update={"document_rules": [
+        rule.model_copy(update={"product": "dove credit card"}) if rule.url == card_url else rule
+        for rule in manifest.document_rules
+    ]})
     conditions = balance_record()["body"].splitlines()
     (tmp_path / rows[0]["local_path"]).write_text(
         "<html><title>Orchard test terms</title><main><h2>Eligibility</h2>"
@@ -175,6 +180,14 @@ def test_reviewed_rules_through_customer_and_admin_api(tmp_path):
     (tmp_path / rows[2]["local_path"]).write_text(
         "<html><title>Dove test card</title><main><h2>Fees &amp; Charges</h2>"
         "<p>Lifetime free Credit Card with No Joining or Annual Fee.</p></main></html>", encoding="utf-8"
+    )
+    (tmp_path / rows[4]["local_path"]).write_text(
+        "<html><title>Test account questions</title><main>"
+        "<div class='faq-question'>Does the deposit in FD use the signed instruction?</div>"
+        "<div class='faq-answer'>The signed instruction applies. See All</div>"
+        "<div class='faq-question'>What penalty applies to a missing instruction?</div>"
+        "<div class='faq-answer'><table><tr><td>INR 7,100</td></tr></table></div>"
+        "</main></html>", encoding="utf-8"
     )
     config = Settings(retrieval_profile="g4-approved", provider_mode="deterministic-only", offline_data_dir=tmp_path,
                       recovery_store=tmp_path / "fence.sqlite3", admin_role_tokens=OPERATORS)
@@ -205,9 +218,11 @@ def test_reviewed_rules_through_customer_and_admin_api(tmp_path):
             def query(question, assessment=None):
                 return client.post("/api/v1/query", json={"query": question, "assessment": assessment}).json()
 
-            fee = query("What is the annual fee for Dove Card?")
+            fee = query("What is the annual fee for Dove Credit Card?")
             assert fee["status"] == "answered" and "Annual fee" in fee["answer"]
             assert fee["citations"][0]["url"] == rows[2]["url"]
+            out_of_scope_card = query("Make a cash withdrawal using my Dove Credit Card.")
+            assert out_of_scope_card["status"] == "abstained" and not out_of_scope_card["citations"]
             assessment = {"branch": "core", "age": 19, "indian_citizen": True, "fixed_deposit": 70000}
             decision = query("Am I eligible for Blue Orchard?", assessment)
             assert decision["status"] == "answered" and "satisfied" in decision["answer"], decision
@@ -227,5 +242,10 @@ def test_reviewed_rules_through_customer_and_admin_api(tmp_path):
             assert unknown_rate["status"] == "clarification" and "5.25%" not in unknown_rate["answer"]
             outside = query(rate_question, terms | {"deposit_principal": 50000})
             assert outside["status"] == "abstained" and not outside["citations"]
+            faq = query("Does the deposit in FD use the signed instruction?")
+            assert faq["status"] == "answered" and faq["answer"] == "The signed instruction applies."
+            assert faq["citations"][0]["url"] == rows[4]["url"]
+            omitted = query("What penalty applies to a missing instruction?")
+            assert omitted["status"] == "abstained" and not omitted["citations"]
     finally:
         engine.dispose()

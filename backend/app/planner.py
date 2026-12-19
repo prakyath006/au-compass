@@ -306,7 +306,7 @@ class QueryPlan(BaseModel):
 
 def direct_fact_kind(query: str, plan: QueryPlan, resolution: EntityResolution) -> Literal["balance", "interest", "joining_fee", "annual_fee"] | None:
     """Recognise a complete, unqualified request for one typed fact about an exact product."""
-    if (plan.intent != "information" or len(plan.products) != 1 or resolution.resolution_notes != ["exact"]
+    if (plan.intent not in {"information", "out_of_scope"} or len(plan.products) != 1 or resolution.resolution_notes != ["exact"]
             or plan.policy_blocked):
         return None
     product = re.escape(plan.products[0])
@@ -318,6 +318,8 @@ def direct_fact_kind(query: str, plan: QueryPlan, resolution: EntityResolution) 
         ("joining_fee", r"joining (?:card )?fee", r"जॉइनिंग शुल्क"),
         ("annual_fee", r"annual (?:card |membership )?fee", r"वार्षिक शुल्क"),
     ):
+        if plan.intent == "out_of_scope" and kind not in {"joining_fee", "annual_fee"}:
+            continue
         if kind != "interest" and plan.operands.model_dump(exclude_none=True):
             continue
         if re.fullmatch(
