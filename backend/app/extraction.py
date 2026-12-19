@@ -1,6 +1,6 @@
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from urllib.parse import urljoin, urlsplit
 
 import pymupdf
@@ -27,6 +27,7 @@ class ParsedDocument:
     title: str
     sections: list[Section]
     effective_date: date | None = None
+    omitted_sections: int = 0
 
 
 def clean(value: str) -> str:
@@ -42,7 +43,7 @@ def explicit_date(value: str | None) -> date | None:
     return None
 
 
-def parse_html(payload: bytes, url: str) -> ParsedDocument:
+def parse_html(payload: bytes, url: str, *, saved_category: str | None = None) -> ParsedDocument:
     soup = BeautifulSoup(payload, "html.parser", from_encoding="utf-8")
     for junk in soup.find_all(["script", "style", "nav", "aside", "footer", "template", "noscript"]):
         junk.decompose()
@@ -50,6 +51,26 @@ def parse_html(payload: bytes, url: str) -> ParsedDocument:
     meta = soup.find("meta", attrs={"name": "effective-date"})
     effective = explicit_date(meta.get("content")) if meta else None
     body = soup.find("main") or soup.body or soup
+    if saved_category == "faqs" and (questions := body.select(".faq-question + .faq-answer")):
+        sections = []
+        omitted = 0
+        for index, panel in enumerate(questions, 1):
+            question = clean(panel.find_previous_sibling().get_text(" "))
+            answer = clean(panel.get_text(" "))
+            if panel.find("table") or not question or not answer or len(question) + len(answer) > 7400:
+                omitted += 1
+                continue
+            sections.append(Section(f"FAQ / Question {index}", (question,), f"{question}\n{answer}", "faq"))
+        if not title or not sections:
+            raise IncompleteDocument("missing extractable FAQ pairs")
+        return ParsedDocument(title, sections, effective, omitted)
+
+    dated_rate_tables = re.compile(
+        r"^Applicable Interest Rates on Fixed Deposits w\.e\.f\. (\d{1,2})\s*(?:st|nd|rd|th)?\s+"
+        r"([A-Za-z]+),?\s+(\d{4})$",
+        re.IGNORECASE,
+    )
+    rate_dates = set()
     headings: list[tuple[int, str]] = []
     sections: list[Section] = []
     counters: dict[str, int] = {}
@@ -105,10 +126,24 @@ def parse_html(payload: bytes, url: str) -> ParsedDocument:
                 for row in node.find_all("tr")
             ]
             heading_row = node.find("tr")
+            visual_rate_header = False
+            rate_context = ""
+            if saved_category == "fixed_deposits" and rows and rows[0] and rows[0][0].casefold() == "tenures":
+                previous = node.find_previous("p")
+                heading = headings[-1][1] if headings else ""
+                date_text = clean(previous.get_text(" ")) if previous else ""
+                if ("fixed deposit" in heading.casefold() and (matched := dated_rate_tables.fullmatch(date_text))
+                        and any("interest rates" in label.casefold() for label in rows[0][1:])):
+                    try:
+                        rate_dates.add(datetime.strptime(" ".join(matched.groups()), "%d %B %Y").date())
+                    except ValueError:
+                        raise IncompleteDocument("invalid rate table effective date") from None
+                    visual_rate_header = True
+                    rate_context = f"{heading}\n{date_text}\n"
             if (
                 len(rows) < 2
                 or not heading_row
-                or not heading_row.find("th")
+                or not (heading_row.find("th") or visual_rate_header)
                 or not rows[0]
                 or len(set(rows[0])) != len(rows[0])
                 or not all(rows[0])
@@ -118,7 +153,7 @@ def parse_html(payload: bytes, url: str) -> ParsedDocument:
             label = clean(node.caption.get_text(" ")) if node.caption else "Table"
             for row in rows[1:]:
                 excerpt = " | ".join(f"{header}: {cell}" for header, cell in zip(rows[0], row, strict=True))
-                add(excerpt, "table-row", node_links, rows[0], row, label)
+                add(rate_context + excerpt, "table-row", node_links, rows[0], row, label)
             continue
         if node.name in {"dt", "details"} or node.get("role") == "doc-footnote":
             flush()
@@ -133,7 +168,9 @@ def parse_html(payload: bytes, url: str) -> ParsedDocument:
     flush()
     if not title or not sections:
         raise IncompleteDocument("missing extractable title or sections")
-    return ParsedDocument(title, sections, effective)
+    if len(rate_dates) > 1 or (rate_dates and effective and effective not in rate_dates):
+        raise IncompleteDocument("conflicting fixed-deposit rate effective dates")
+    return ParsedDocument(title, sections, effective or next(iter(rate_dates), None))
 
 
 def parse_pdf(payload: bytes) -> ParsedDocument:

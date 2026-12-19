@@ -12,6 +12,7 @@ from app.config import Settings
 from app.crawl import CrawlError, Manifest
 from app.db import database_engine
 from app.evolve import TransitionError, activate, work_once
+from app.extraction import IncompleteDocument, parse_html
 from app.main import create_app
 from app.recovery import RecoveryStore, begin_recovery
 from app.snapshot_crawl import CSV_COLUMNS, CsvSnapshotInventory
@@ -67,6 +68,54 @@ def write_inventory(root, rows):
         writer = csv.DictWriter(stream, fieldnames=CSV_COLUMNS)
         writer.writeheader()
         writer.writerows(rows)
+
+
+def test_saved_faq_ignores_precursor_script_and_withholds_unmapped_tables(tmp_path):
+    manifest, rows = prepare(tmp_path)
+    source = rows[-1]
+    path = tmp_path / source["local_path"]
+    html = """
+    <html><head><title>Synthetic questions</title><script>
+    var src = '/cdn-cgi/challenge-platform/scripts/precursor/main.js?ray=aaaaaaaaaaaaaaaa';
+    </script></head><main>
+    <div class="faq-question">Can I change the date?</div>
+    <div class="faq-answer" hidden><p>Use the published servicing request.</p></div>
+    <div class="faq-question">What are the charges?</div>
+    <div class="faq-answer" hidden><table><tr><td>Unmapped table</td></tr></table></div>
+    </main></html>
+    """
+    path.write_text(html, encoding="utf-8")
+    inventory = CsvSnapshotInventory(manifest, tmp_path)
+    attempt = inventory.fetch(source["url"], "document")
+    assert attempt.status == "discovered"
+    parsed = parse_html(attempt.body, source["url"], saved_category="faqs")
+    assert parsed.omitted_sections == 1
+    assert [section.excerpt for section in parsed.sections] == [
+        "Can I change the date?\nUse the published servicing request."
+    ]
+    path.write_text(html.replace("scripts/precursor/main.js", "orchestrate/chl_page/v1"), encoding="utf-8")
+    assert inventory.fetch(source["url"], "document").status == "failed"
+
+
+def test_saved_rate_table_keeps_tenor_scope_date_and_rate_in_same_evidence():
+    document = b"""
+    <html><title>Synthetic term rates</title><main>
+    <h2>Resident Fixed Deposit rates below INR 500,000</h2>
+    <p>Applicable Interest Rates on Fixed Deposits w.e.f. 5th June, 2025</p>
+    <table><tr><td>Tenures</td><td>Interest Rates (per annum)</td></tr>
+    <tr><td>12 months</td><td>4.2%</td></tr></table>
+    </main></html>
+    """
+    with pytest.raises(IncompleteDocument, match="ambiguous"):
+        parse_html(document, BASE)
+    parsed = parse_html(document, BASE, saved_category="fixed_deposits")
+    assert parsed.effective_date.isoformat() == "2025-06-05"
+    row = next(section for section in parsed.sections if section.kind == "table-row")
+    assert row.excerpt == (
+        "Resident Fixed Deposit rates below INR 500,000\n"
+        "Applicable Interest Rates on Fixed Deposits w.e.f. 5th June, 2025\n"
+        "Tenures: 12 months | Interest Rates (per annum): 4.2%"
+    )
 
 
 def test_local_xml_is_only_a_hint_and_missing_files_are_reported(tmp_path):

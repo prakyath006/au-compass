@@ -95,8 +95,12 @@ class SnapshotInventory:
             raise CrawlError("Snapshot does not contain an HTML document")
         soup = BeautifulSoup(body, "html.parser", from_encoding="utf-8")
         title = soup.title.get_text(" ").lower() if soup.title else ""
+        challenge_markup = re.search(
+            rb"""/cdn-cgi/challenge-platform/(?!scripts/precursor/main\.js(?:\?ray=[0-9a-f]+)?(?=['"]))""",
+            body,
+        )
         if (re.search(r"just a moment|attention required|access denied|request blocked|verify .*human", title)
-                or b"_cf_chl_opt" in body or b"/cdn-cgi/challenge-platform/" in body):
+                or b"_cf_chl_opt" in body or challenge_markup):
             raise CrawlError("Snapshot contains an access denial or browser challenge")
         for link in soup.find_all("link", rel="canonical", href=True):
             if canonical_url(urljoin(url, link["href"])) != url:

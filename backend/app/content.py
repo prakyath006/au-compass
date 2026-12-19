@@ -108,7 +108,7 @@ def ingest_content(
             parsed_document = (
                 parse_pdf(attempt.body)
                 if attempt.media == "application/pdf"
-                else parse_html(attempt.body, attempt.canonical)
+                else parse_html(attempt.body, attempt.canonical, saved_category=attempt.inventory_category)
             )
             if attempt.declared_effective_date is not None and attempt.declared_effective_date != parsed_document.effective_date:
                 raise IncompleteDocument("Supplied effective date does not match the document evidence")
@@ -186,6 +186,8 @@ def ingest_content(
                 snapshot["capture_method"] = attempt.capture_method
             if attempt.inventory_category:
                 snapshot["inventory_category"] = attempt.inventory_category
+            if document.omitted_sections:
+                snapshot["omitted_sections"] = document.omitted_sections
             if rule.category:
                 snapshot["category"] = rule.category
             if rule.authority != "unspecified":
@@ -318,6 +320,8 @@ def ingest_content(
                 "chunks": sum(len(parsed[url][0].sections) for url in versions
                               if attempts[parsed[url][2]].inventory_category == category),
                 "duplicates": sum(a.status == "duplicate" and a.inventory_category == category for a in documents),
+                "omitted_sections": sum(parsed[url][0].omitted_sections for url in versions
+                                        if attempts[parsed[url][2]].inventory_category == category),
                 "rejected": sum(a.status in {"failed", "incomplete"} and a.inventory_category == category
                                 for a in documents),
             } for category in sorted({entry.category for entry in crawler.entries.values()})},
