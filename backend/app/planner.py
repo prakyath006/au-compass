@@ -304,10 +304,10 @@ class QueryPlan(BaseModel):
     source: Literal["deterministic", "model_validated", "rejected_model"] = "deterministic"
 
 
-def direct_fact_kind(query: str, plan: QueryPlan, resolution: EntityResolution) -> Literal["balance", "interest"] | None:
+def direct_fact_kind(query: str, plan: QueryPlan, resolution: EntityResolution) -> Literal["balance", "interest", "joining_fee", "annual_fee"] | None:
     """Recognise a complete, unqualified request for one typed fact about an exact product."""
     if (plan.intent != "information" or len(plan.products) != 1 or resolution.resolution_notes != ["exact"]
-            or plan.policy_blocked or plan.operands.model_dump(exclude_none=True)):
+            or plan.policy_blocked):
         return None
     product = re.escape(plan.products[0])
     question = sanitize(query).lower().replace("’", "'").rstrip(" ?!.।")
@@ -315,7 +315,11 @@ def direct_fact_kind(query: str, plan: QueryPlan, resolution: EntityResolution) 
     for kind, english, hindi in (
         ("balance", r"(?:(?:monthly )?minimum|minimum monthly) balance", r"मासिक न्यूनतम (?:बैलेंस|शेष)"),
         ("interest", r"annual interest rate", r"वार्षिक ब्याज दर"),
+        ("joining_fee", r"joining (?:card )?fee", r"जॉइनिंग शुल्क"),
+        ("annual_fee", r"annual (?:card |membership )?fee", r"वार्षिक शुल्क"),
     ):
+        if kind != "interest" and plan.operands.model_dump(exclude_none=True):
+            continue
         if re.fullmatch(
             rf"(?:(?:what is |tell me )?(?:the )?{english} (?:for|of|on) {product}"
             rf"|(?:what is )?{product}(?:'s)? {english}|{product} (?:ka|ki) {english} (?:kitna|kitni|kya) hai"
@@ -482,7 +486,7 @@ def extract_operands(query: str, provided: Assessment | None = None) -> Assessme
         "fixed_deposit": rf"\bfixed deposit\s*(?:of |is |worth )?{currency}?{amount}",
         "max_minimum_balance": rf"\bminimum balance\s*(?:at most|up to|upto|under|below|less than)\s*{currency}?{amount}",
         "required_benefit": r"\b(?:with|require|need|want|chahiye)\s+(digital statements|paper statements|branch assistance)\b",
-        "branch": r"\b(urban|rural)\s*(?:branch|shakha)?\b",
+        "branch": r"\b(urban|rural|core(?=\s+(?:branch(?:es)?|shakha)\b))\b",
         "channel": r"\b(online|branch)\s*(?:application|opening|apply|account)\b",
         "customer_category": r"\b(standard|salary|senior)\s*(?:customer|account)?\b",
     }
@@ -521,6 +525,14 @@ def extract_operands(query: str, provided: Assessment | None = None) -> Assessme
             values["existing_customer"] = True
         elif re.search(r"\bi am (?:not an existing|a new) customer\b|\bnew customer\b", lowered):
             values["existing_customer"] = False
+    citizenship = {
+        not bool(match[1])
+        for match in re.finditer(r"\bi am (not )?(?:an indian citizen|a citizen of india)\b", lowered)
+    }
+    if len(citizenship) == 1 and ("indian_citizen" not in values or values["indian_citizen"] in citizenship):
+        values["indian_citizen"] = citizenship.pop()
+    elif citizenship:
+        values.pop("indian_citizen", None)
 
     try:
         return Assessment.model_validate(values)

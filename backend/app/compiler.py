@@ -16,7 +16,7 @@ from app.config import Settings
 from app.db import database_engine
 from app.search import corpus_release
 from app.security import contains_model_instructions
-from app.structured import source_section, table_definitions
+from app.structured import evidence_definitions, rule_category
 
 # This finite document grammar validates the complete proposition, including qualifiers.
 _AMOUNT = r"(\d{1,8}(?:\.\d{1,2})?)"
@@ -44,6 +44,8 @@ _RELATIONS = {
     "channel": "AVAILABLE_VIA_CHANNEL",
     "balance": "HAS_BALANCE",
     "interest": "HAS_INTEREST",
+    "joining_fee": "HAS_CHARGE",
+    "annual_fee": "HAS_CHARGE",
     "policy": "HAS_POLICY",
 }
 
@@ -156,6 +158,9 @@ def validate_candidate(candidate: Candidate, row) -> str | None:
     if candidate.extraction == "synthetic-candidate" and row["corpus"] != "local":
         return "synthetic candidate outside local corpus"
     if candidate.extraction == "structured-model":
+        if (candidate.definition.kind in {"joining_fee", "annual_fee"} or candidate.definition.scope.branch == "core"
+                or candidate.definition.rate_window is not None):
+            return "these financial conditions require deterministic evidence mapping"
         # A human must check full meaning, exceptions, units and scope before this can execute.
         if candidate.quote != row["body"]:
             return "model proposal lacks the exact persisted excerpt"
@@ -173,6 +178,8 @@ def validate_candidate(candidate: Candidate, row) -> str | None:
         ]
         while pending:
             node = pending.pop()
+            if node.field == "indian_citizen":
+                return "citizenship predicates require deterministic evidence mapping"
             if isinstance(node.value, Decimal):
                 numbers.append(node.value)
             pending.extend(node.args)
@@ -185,9 +192,7 @@ def validate_candidate(candidate: Candidate, row) -> str | None:
         expected = parse_definition(row["body"], candidate.definition.kind, row["effective_date"])
         if expected == candidate.definition:
             return None
-        if candidate.extraction == "deterministic" and candidate.definition in table_definitions(
-            source_section(row), row["effective_date"]
-        ):
+        if candidate.extraction == "deterministic" and candidate.definition in evidence_definitions(row):
             return None
     except ValueError:
         return "evidence yields an invalid typed definition"
@@ -216,7 +221,7 @@ def compile_candidates(connection, release: str, candidates: list[Candidate], *,
         if not evidence or candidate.product != evidence["product"]:
             results.append({"id": None, "status": "invalid", "reason": reason})
             continue
-        category = evidence["snapshot"].get("category")
+        category = rule_category(evidence)
         if category != candidate.category and (
             category
             or evidence["corpus"] != "local"
@@ -232,7 +237,7 @@ def compile_candidates(connection, release: str, candidates: list[Candidate], *,
                     candidate.source_url,
                     candidate.locator,
                     evidence["content_hash"],
-                    candidate.definition.model_dump(mode="json"),
+                    candidate.definition.model_dump(mode="json", exclude=None if candidate.definition.rate_window else {"rate_window"}),
                 ],
                 sort_keys=True,
             ).encode()
@@ -308,6 +313,25 @@ def overlapping(left: Scope, right: Scope) -> bool:
     )
 
 
+def overlapping_rates(left, right) -> bool:
+    if left is None or right is None:
+        return True
+    if (left.deposit_variant, left.payout, left.segment) != (right.deposit_variant, right.payout, right.segment):
+        return False
+
+    def intersect(a_min, a_max, a_open, b_min, b_max, b_open):
+        start, end = max(a_min, b_min), min(a_max, b_max)
+        return start < end or (start == end and not ((end == a_max and a_open) or (end == b_max and b_open)))
+
+    return intersect(
+        left.min_tenor.key(), left.max_tenor.key(), left.max_tenor_exclusive,
+        right.min_tenor.key(), right.max_tenor.key(), right.max_tenor_exclusive,
+    ) and intersect(
+        left.min_principal, left.max_principal, left.max_principal_exclusive,
+        right.min_principal, right.max_principal, right.max_principal_exclusive,
+    )
+
+
 def refresh_conflicts(connection, release, identifier, candidate):
     others = connection.execute(
         text("""
@@ -320,11 +344,12 @@ def refresh_conflicts(connection, release, identifier, candidate):
     for row in others:
         other = Candidate.model_validate(row["payload"]).definition
         current = candidate.definition
-        if overlapping(other.scope, current.scope) and (other.value, other.rule, other.fee) != (
+        if (overlapping(other.scope, current.scope) and overlapping_rates(other.rate_window, current.rate_window)
+                and (other.value, other.rule, other.fee) != (
             current.value,
             current.rule,
             current.fee,
-        ):
+        )):
             disputed.append(row["id"])
     if disputed:
         connection.execute(

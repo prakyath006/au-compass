@@ -11,7 +11,7 @@ from app.config import Settings
 from app.db import database_engine
 from app.model_adapters import ModelAdapter
 from app.security import contains_model_instructions
-from app.structured import source_section, table_definitions
+from app.structured import evidence_definitions, rule_category
 
 
 class ProposedDefinitions(BaseModel):
@@ -20,12 +20,12 @@ class ProposedDefinitions(BaseModel):
 
 
 def proposes(row, model=None):
-    category = row["snapshot"].get("category")
+    category = rule_category(row)
     if not category or not row["product"]:
         return []
     if contains_model_instructions(row["body"]):
         raise ValueError("Evidence requires human review before structured extraction")
-    definitions = table_definitions(source_section(row), row["effective_date"])
+    definitions = evidence_definitions(row)
     extraction = "deterministic"
     if not definitions and model is not None and row["corpus"] == "approved":
         extraction = "structured-model"

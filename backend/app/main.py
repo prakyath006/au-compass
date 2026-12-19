@@ -640,7 +640,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if g4 and not settings.simulated_test_provider:
                     kind = direct_fact_kind(cleaned, plan, resolution)
                     if kind and plan.products[0] not in suspended:
-                        direct_answer = answer_direct_fact(phase1, active, plan.products[0], kind, plan.language)
+                        direct_answer = answer_direct_fact(phase1, active, plan.products[0], kind, plan.language, plan.operands)
                 if use_external and direct_answer is None:
                     fence.release()
                 request.state.db_phase1_ms = round((perf_counter() - db1_t0) * 1000, 2)

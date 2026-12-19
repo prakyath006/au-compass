@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from sqlalchemy import text
 
 from app.api import Citation
-from app.banking import Assessment, Candidate, Definition, Execution, Truth, applicability, execute
+from app.banking import Assessment, Candidate, Definition, Execution, Truth, definition_applicability, execute
 from app.compiler import citation_for, evidence_row, exact_provenance, in_effect, validate_candidate
 
 
@@ -86,7 +86,7 @@ def expand(
             candidate = Candidate.model_validate(row["payload"])
             if (
                 not in_effect(candidate.definition.effective_date)
-                or applicability(candidate.definition.scope, values, []) == Truth.FALSE
+                or definition_applicability(candidate.definition, values) == Truth.FALSE
             ):
                 continue
             if target.startswith("evidence:"):
@@ -155,7 +155,7 @@ def verify_claim(
         or validate_candidate(candidate, evidence)
     ):
         return None
-    if applicability(candidate.definition.scope, values, []) != Truth.TRUE:
+    if definition_applicability(candidate.definition, values) != Truth.TRUE:
         return None
     if candidate.definition.rule or candidate.definition.fee:
         if claim.trace != execute(

@@ -8,16 +8,20 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 Money = Annotated[Decimal, Field(ge=0, le=10_000_000, max_digits=10, decimal_places=2)]
 Rate = Annotated[Decimal, Field(ge=0, le=100, max_digits=7, decimal_places=4)]
-Branch = Literal["urban", "rural"]
+DepositAmount = Annotated[Decimal, Field(ge=0, le=1_000_000_000, max_digits=12, decimal_places=2)]
+DepositVariant = Literal["callable", "non-callable"]
+Payout = Literal["standard", "monthly"]
+Branch = Literal["urban", "rural", "core"]
 Channel = Literal["online", "branch"]
 Category = Literal["standard", "salary", "senior"]
 FieldName = Literal[
-    "age", "monthly_balance", "fixed_deposit", "existing_customer", "branch", "channel", "customer_category"
+    "age", "monthly_balance", "fixed_deposit", "existing_customer", "branch", "channel", "customer_category",
+    "indian_citizen"
 ]
-Kind = Literal["eligibility", "fee", "balance", "interest", "benefit", "channel", "policy"]
+Kind = Literal["eligibility", "fee", "balance", "interest", "benefit", "channel", "policy", "joining_fee", "annual_fee"]
 _DECIMAL_FIELDS = {"age", "monthly_balance", "fixed_deposit"}
 _CHOICES = {
-    "branch": {"urban", "rural"},
+    "branch": {"urban", "rural", "core"},
     "channel": {"online", "branch"},
     "customer_category": {"standard", "salary", "senior"},
 }
@@ -28,11 +32,25 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, frozen=True)
 
 
+class Tenor(Model):
+    months: Annotated[int, Field(strict=True, ge=0, le=120)]
+    days: Annotated[int, Field(strict=True, ge=0, le=27)] = 0
+
+    def key(self) -> tuple[int, int]:
+        return self.months, self.days
+
+
 class Assessment(Model):
     age: Annotated[int, Field(strict=True, ge=0, le=120)] | None = None
     monthly_balance: Money | None = None
     fixed_deposit: Money | None = None
     existing_customer: StrictBool | None = None
+    indian_citizen: StrictBool | None = None
+    resident_indian_individual: StrictBool | None = None
+    deposit_principal: DepositAmount | None = None
+    tenor: Tenor | None = None
+    deposit_variant: DepositVariant | None = None
+    payout: Payout | None = None
     branch: Branch | None = None
     channel: Channel | None = None
     customer_category: Category | None = None
@@ -44,7 +62,7 @@ class Assessment(Model):
     def reject_boolean_money(cls, values):
         if isinstance(values, dict) and any(
             isinstance(values.get(key), bool)
-            for key in ("monthly_balance", "fixed_deposit", "max_minimum_balance")
+            for key in ("monthly_balance", "fixed_deposit", "max_minimum_balance", "deposit_principal")
         ):
             raise ValueError("Money must be numeric")
         return values
@@ -94,7 +112,7 @@ class Expr(Model):
             if self.field == "age" and (number > 120 or number != number.to_integral_value()):
                 raise ValueError("Invalid age threshold")
             object.__setattr__(self, "value", number)
-        elif self.field == "existing_customer":
+        elif self.field in {"existing_customer", "indian_citizen"}:
             if self.op not in {"eq", "ne"} or not isinstance(self.value, bool):
                 raise ValueError("Invalid boolean comparison")
         else:
@@ -147,6 +165,30 @@ class Value(Model):
         raise ValueError("Invalid typed fact value")
 
 
+class RateWindow(Model):
+    min_tenor: Tenor
+    max_tenor: Tenor
+    max_tenor_exclusive: bool = False
+    min_principal: DepositAmount
+    max_principal: DepositAmount
+    max_principal_exclusive: bool = False
+    deposit_variant: DepositVariant
+    payout: Payout
+    segment: Literal["resident standard", "resident senior with existing relationship"]
+    senior_min_age: Annotated[int, Field(strict=True, ge=0, le=120)] | None = None
+
+    @model_validator(mode="after")
+    def ordered_bounds(self):
+        first, last = self.min_tenor.key(), self.max_tenor.key()
+        if (first > last or (first == last and self.max_tenor_exclusive)
+                or self.min_principal > self.max_principal
+                or (self.min_principal == self.max_principal and self.max_principal_exclusive)):
+            raise ValueError("Invalid rate window bounds")
+        if (self.segment == "resident senior with existing relationship") != (self.senior_min_age is not None):
+            raise ValueError("The senior rate requires an explicit age threshold")
+        return self
+
+
 class Definition(Model):
     kind: Kind
     scope: Scope = Scope()
@@ -154,15 +196,20 @@ class Definition(Model):
     value: Value | None = None
     rule: Expr | None = None
     fee: Fee | None = None
+    rate_window: RateWindow | None = None
 
     @model_validator(mode="after")
     def validate_kind(self):
+        if self.rate_window and (self.kind != "interest" or self.effective_date is None):
+            raise ValueError("A conditional rate requires a dated interest definition")
         unit = {
             "balance": "INR",
             "interest": "percent_per_year",
             "benefit": "text",
             "channel": "channel",
             "policy": "text",
+            "joining_fee": "INR",
+            "annual_fee": "INR",
         }
         if self.kind == "eligibility" and self.rule and self.value is None and self.fee is None:
             return self
@@ -181,7 +228,7 @@ class Definition(Model):
 
 class Candidate(Model):
     product: str = Field(pattern=r"^[a-z][a-z0-9 &'-]{2,79}$")
-    category: Literal["savings", "current", "deposit"]
+    category: Literal["savings", "current", "deposit", "card"]
     source_url: str = Field(max_length=2048)
     locator: str = Field(min_length=1, max_length=350)
     definition: Definition
@@ -262,6 +309,35 @@ def applicability(scope: Scope, values: Assessment, trace: list[Condition]) -> T
             for field, expected in scope.model_dump(exclude_none=True).items()
         ]
     )
+
+
+def definition_applicability(definition: Definition, values: Assessment) -> Truth:
+    scoped = applicability(definition.scope, values, [])
+    window = definition.rate_window
+    if window is None or scoped == Truth.FALSE:
+        return scoped
+
+    def compare(actual, expected):
+        return Truth.UNKNOWN if actual is None else Truth.TRUE if actual == expected else Truth.FALSE
+
+    def in_range(actual, lower, upper, exclusive):
+        if actual is None:
+            return Truth.UNKNOWN
+        return Truth.TRUE if lower <= actual and (actual < upper if exclusive else actual <= upper) else Truth.FALSE
+
+    senior = window.segment == "resident senior with existing relationship"
+    return conjunction([
+        scoped,
+        compare(values.deposit_variant, window.deposit_variant),
+        compare(values.payout, window.payout),
+        compare(values.resident_indian_individual, True),
+        compare(values.customer_category, "senior" if senior else "standard"),
+        in_range(values.tenor.key() if values.tenor else None, window.min_tenor.key(), window.max_tenor.key(),
+                 window.max_tenor_exclusive),
+        in_range(values.deposit_principal, window.min_principal, window.max_principal, window.max_principal_exclusive),
+        *([compare(values.existing_customer, True), in_range(values.age, window.senior_min_age, 120, False)]
+          if senior else []),
+    ])
 
 
 def execute(

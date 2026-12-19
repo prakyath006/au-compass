@@ -67,7 +67,7 @@ class Rule(BaseModel):
     prefix: bool = False
     product: str = ""
     context: str = ""
-    category: Literal["savings", "current", "deposit"] | None = None
+    category: Literal["savings", "current", "deposit", "card"] | None = None
     authority: Literal["product-page", "published-terms", "fee-schedule", "policy", "unspecified"] = (
         "unspecified"
     )
