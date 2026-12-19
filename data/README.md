@@ -27,7 +27,7 @@ docker compose @offlineCompose exec -T backend python -m app.recovery initialise
 docker compose @offlineCompose up -d --build worker
 ```
 
-Run `initialise-offline` once against the pristine migrated database and a new independent fence. Never initialise a replacement fence for an existing database. The offline overlay confines containers to an internal Docker network, disables crawler and provider calls, and publishes the frontend only on loopback port `55191`. Override the port with `COMPASS_OFFLINE_WEB_PORT` if needed. Prepared images are required for builds without registry or dependency access.
+Run `initialise-offline` once against the pristine migrated database and a new independent fence. Never initialise a replacement fence for an existing database. The offline overlay keeps the backend, worker and database on an internal Docker network and disables crawler and provider calls. Only the frontend joins the preview bridge, with its published port bound to loopback. Override the default port `55191` with `COMPASS_OFFLINE_WEB_PORT` if needed. Prepared images are required for builds without registry or dependency access.
 
 ## Import, review and publish
 

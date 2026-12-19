@@ -13,6 +13,9 @@ services:
     environment: *offline
   frontend:
     ports: !override ["127.0.0.1:${COMPASS_OFFLINE_WEB_PORT:-55191}:80"]
+    networks:
+      - default
+      - preview
   worker:
     environment: *offline
     command: ["python", "-m", "app.evolve", "--manifest", "/runtime/manifest.json"]
@@ -26,3 +29,4 @@ services:
 networks:
   default:
     internal: true
+  preview:
