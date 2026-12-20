@@ -328,6 +328,7 @@ class RequestBoundary:
                     admission_wait_ms=round(float(state.get("admission_wait_ms") or 0.0), 2),
                     answer_path=state.get("answer_path"),
                     gap_reason=state.get("gap_reason"),
+                    rendering_mode=state.get("rendering_mode"),
                     retrieval_ms=round(retrieval_ms, 2),
                     rule_ms=round(rule_ms, 2),
                     model_ms=round(model_ms, 2),
@@ -942,6 +943,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                                            or uncertain_product_type(cleaned)),
                                     products=tuple(requested_scope),
                                 )
+                                request.state.rendering_mode = solution.rendering_mode
                                 if solution.status == "answered" and not plan.products:
                                     cited_ids = {citation.id for citation in solution.citations}
                                     matched = {item.product for item in offered if item.citation.id in cited_ids and item.product}

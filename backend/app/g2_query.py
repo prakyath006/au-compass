@@ -27,6 +27,7 @@ class Answer:
     retrieved_ms: float | None = None
     rule_ms: float | None = None
     gap_reason: str | None = None
+    rendering_mode: str | None = None
 
 
 _OUT_OF_SCOPE_PAT = (

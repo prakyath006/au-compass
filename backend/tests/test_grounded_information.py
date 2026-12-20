@@ -162,3 +162,65 @@ def test_explicit_followup_recognises_general_multilingual_references():
     assert explicit_followup("Can I update the existing plan date?")
     assert explicit_followup("Iske baad kya process hota hai?")
     assert not explicit_followup("What is the standard savings account interest rate?")
+
+
+@pytest.mark.parametrize(("source", "bad_rendered", "lang"), [
+    # Reversed negation ("no fee" -> "fee applies")
+    ("There is no fee for this service.", "इस सेवा पर शुल्क लागू है।", "hi"),
+    # Omitted exception ("free except under lien" -> "free")
+    ("Cancellation is free except under lien.", "रद्दीकरण निःशुल्क है।", "hi"),
+    # Minimum vs maximum flip
+    ("Minimum deposit is INR 1,000.", "अधिकतम जमा ₹1,000 है।", "hi"),
+    # After vs before flip
+    ("Available after 7 days from activation.", "सक्रियण के 7 दिन पहले उपलब्ध है।", "hi"),
+    # Optional vs mandatory flip
+    ("Paper statement is optional for account holders.", "कागज़ी स्टेटमेंट अनिवार्य है।", "hi"),
+    # Bloated paraphrase adding unsupported claims
+    ("Minimum deposit is INR 1,000.", "न्यूनतम जमा ₹1,000 है। " + "यह खाते में अतिरिक्त लाभ देता है। " * 12, "hi"),
+])
+def test_adversarial_semantic_mutations_fall_back_to_language_fallback(source, bad_rendered, lang):
+    import json
+
+    item = candidate(42, "aurora deposit", source)
+    raw = json.dumps({
+        "status": "answered",
+        "evidence_ids": ["42"],
+        "missing": "none",
+        "rendered_claims": [{"text": bad_rendered, "citation_ids": ["42"]}],
+    }, ensure_ascii=False)
+    with patch("app.grounded.verify_excerpt", side_effect=lambda conn, release, cite, available: cite):
+        res = assemble_grounded(None, "release", raw, [item], lang)
+    assert res.status == "answered"
+    assert res.rendering_mode == "language_fallback"
+    assert source in res.answer
+
+
+def test_multi_citation_localized_claim_rejected_to_prevent_cross_product_pooling():
+    import json
+
+    p1 = candidate(1, "aurora savings", "Aurora Savings minimum balance is INR 5,000.")
+    p2 = candidate(2, "harbour deposit", "Harbour Deposit interest rate is 7%.")
+    raw = json.dumps({
+        "status": "answered",
+        "evidence_ids": ["1", "2"],
+        "missing": "none",
+        "rendered_claims": [{"text": "न्यूनतम बैलेंस ₹5,000 और ब्याज 7% है।", "citation_ids": ["1", "2"]}],
+    }, ensure_ascii=False)
+    with patch("app.grounded.verify_excerpt", side_effect=lambda conn, release, cite, available: cite):
+        res = assemble_grounded(None, "release", raw, [p1, p2], "hi")
+    assert res.status == "answered" and res.rendering_mode == "language_fallback"
+
+
+def test_requirement_aware_shortlist_covers_multiple_requirements_on_one_product():
+    filler1 = candidate(1, "aurora savings", "General welcome message for Aurora Savings digital customers.")
+    filler2 = candidate(2, "aurora savings", "Download Aurora Savings brochure from the website.")
+    req_docs = candidate(3, "aurora savings", "Documents required for KYC verification at branch opening.")
+    req_close = candidate(4, "aurora savings", "Closure request must be submitted through netbanking or branch.")
+    with patch("app.grounded.verify_excerpt", side_effect=lambda conn, release, cite, available: cite):
+        out = evidence_shortlist(
+            None, "release", [filler1, filler2, req_docs, req_close],
+            "What documents are required for KYC and how do I submit a closure request?",
+            ["aurora savings"],
+        )
+    ids = {c.citation.id for c in out}
+    assert "3" in ids and "4" in ids
