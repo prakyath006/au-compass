@@ -238,7 +238,15 @@ _GRATITUDE_ONLY_PAT = re.compile(
     re.IGNORECASE,
 )
 _CAPABILITIES_PAT = re.compile(
-    r"^(?:what can you do|how can you help|help|who are you|aap kya kar sakte hain|kya madad kar sakte ho)[?.! ]*$",
+    r"^(?:"
+    r"what (?:can|do) you (?:do|help(?: me)? with)|how can you help(?: me)?|help|who are you|"
+    r"what is au compass|how does (?:this assistant|au compass) work|how do i use au compass|"
+    r"what (?:are your capabilities|can i ask)|(?:can you )?explain your features|"
+    r"(?:what|which)(?: au bank)? (?:products|topics) (?:do you support|are supported)|"
+    r"can you help with (?:savings accounts?|fixed deposits?|credit cards?)|"
+    r"(?:give me )?examples?(?: of questions(?: i can ask)?)?|how do citations work|"
+    r"aap kya kar sakte hain|kya madad kar sakte ho"
+    r")[?.! ]*$",
     re.IGNORECASE,
 )
 _SOCIAL_PREFIX_PAT = re.compile(

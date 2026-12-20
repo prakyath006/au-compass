@@ -76,36 +76,76 @@ def conversational_answer(intent: str, language: str, *, query: str = "") -> Ans
     low = query.strip().lower()
     if intent == "greeting":
         if any(w in low for w in ("morning", "afternoon", "evening")):
-            en_msg = "Good day! Ask me anything about savings accounts, eligibility rules, minimum balances, or monthly fees."
+            en_msg = (
+                "Good day! I'm AU Compass, a verified guide for AU Value Savings Account, "
+                "AU Fixed Deposits, and AU LIT Credit Card. Ask me a question and I'll answer with cited sources."
+            )
         elif re.search(r"\b(?:hi|hey|hii+)\b", low):
-            en_msg = "Hi there! I'm AU Compass — ask me to compare savings accounts, check eligibility, estimate fees, or look up product terms."
+            en_msg = (
+                "Hi there! I'm AU Compass — a verified guide for AU Value Savings Account, "
+                "AU Fixed Deposits, and AU LIT Credit Card. How can I help?"
+            )
         else:
-            en_msg = "Hello! Ask me to compare savings accounts, check minimum balances, estimate monthly fees, or assess your eligibility."
+            en_msg = (
+                "Hello! I'm AU Compass — ask me about AU Value Savings Account, "
+                "AU Fixed Deposits, or AU LIT Credit Card. Every answer cites verified evidence."
+            )
         messages = {
             "en": en_msg,
-            "hi": "नमस्ते! आप बचत खातों की तुलना करने, न्यूनतम बैलेंस जांचने, शुल्क का अनुमान लगाने या पात्रता देखने के बारे में कुछ भी पूछ सकते हैं।",
-            "hinglish": "Namaste! Aap savings accounts compare karne, minimum balance dekhne, monthly fee calculate karne ya eligibility check karne ke baare mein poochh sakte hain.",
+            "hi": (
+                "नमस्ते! मैं AU Compass हूँ — AU Value Savings Account, AU Fixed Deposits, "
+                "और AU LIT Credit Card के लिए सत्यापित मार्गदर्शक।"
+            ),
+            "hinglish": (
+                "Namaste! Main AU Compass hoon — AU Value Savings Account, AU Fixed Deposits, "
+                "aur AU LIT Credit Card ke liye verified guide."
+            ),
         }
         return Answer("answered", messages.get(language, messages["en"]))
     if intent == "gratitude":
         messages = {
-            "en": "Glad to help! Feel free to ask about another account, compare options, or check eligibility anytime.",
-            "hi": "आपका स्वागत है! किसी भी अन्य बैंकिंग उत्पाद, तुलना या पात्रता के बारे में बेझिझक पूछें।",
-            "hinglish": "Koi baat nahi! Kisi aur banking account, comparison ya eligibility ke baare mein jab chahein poochh sakte hain.",
+            "en": "Glad to help! Feel free to ask about another supported product or published term anytime.",
+            "hi": "आपका स्वागत है! किसी भी समर्थित उत्पाद या प्रकाशित शर्त के बारे में बेझिझक पूछें।",
+            "hinglish": "Koi baat nahi! Kisi aur supported product ya published term ke baare mein jab chahein poochh sakte hain.",
         }
         return Answer("answered", messages.get(language, messages["en"]))
+    if "citation" in low:
+        return Answer(
+            "answered",
+            "Every financial answer includes numbered source citations linked to the exact published AU Bank page, "
+            "section heading, and verified excerpt from the active knowledge release. If verified evidence is "
+            "missing or outdated, AU Compass abstains rather than guessing.",
+        )
+    if "example" in low:
+        return Answer(
+            "answered",
+            "You can try: "
+            "\"What is the annual fee for AU LIT credit card?\", "
+            "\"What is the joining fee for AU LIT credit card?\", "
+            "\"What is the minimum monthly balance for AU Value Savings Account?\", or "
+            "\"Am I eligible for AU Value Savings Account?\"",
+        )
     messages = {
         "en": (
-            "I can help you compare savings products side by side, check minimum balance requirements, "
-            "calculate monthly fees, and evaluate eligibility conditions using verified product terms."
+            "I'm AU Compass, a citation-backed banking guide covering three verified AU Bank product scopes: "
+            "1) AU Value Savings Account (eligibility and published balance conditions), "
+            "2) AU Fixed Deposits (published interest-rate information and supported FAQs), and "
+            "3) AU LIT Credit Card (approved annual and joining fees). "
+            "Answers use verified evidence with citations, and unsupported questions are never guessed."
         ),
         "hi": (
-            "मैं सत्यापित उत्पाद शर्तों के आधार पर बचत खातों की तुलना, न्यूनतम बैलेंस, "
-            "मासिक शुल्क गणना और पात्रता मूल्यांकन में आपकी मदद कर सकता हूँ।"
+            "मैं AU Compass हूँ — तीन सत्यापित AU Bank उत्पाद क्षेत्रों के लिए प्रमाण-आधारित मार्गदर्शक: "
+            "1) AU Value Savings Account (पात्रता और प्रकाशित बैलेंस शर्तें), "
+            "2) AU Fixed Deposits (प्रकाशित ब्याज दर और समर्थित FAQ), और "
+            "3) AU LIT Credit Card (स्वीकृत वार्षिक और जॉइनिंग शुल्क)। "
+            "हर उत्तर सत्यापित स्रोतों के उद्धरण के साथ दिया जाता है और असमर्थित प्रश्नों का अनुमान नहीं लगाया जाता।"
         ),
         "hinglish": (
-            "Main verified product terms ke base par savings accounts compare karne, minimum balance dekhne, "
-            "monthly fee calculate karne aur eligibility evaluate karne mein madad kar sakta hoon."
+            "Main AU Compass hoon — teen verified AU Bank product scopes ke liye citation-backed guide: "
+            "1) AU Value Savings Account (eligibility aur published balance conditions), "
+            "2) AU Fixed Deposits (published interest-rate info aur supported FAQs), aur "
+            "3) AU LIT Credit Card (approved annual aur joining fees). "
+            "Har answer verified evidence aur citations ke saath diya jaata hai, aur unsupported questions guess nahi kiye jaate."
         ),
     }
     return Answer("answered", messages.get(language, messages["en"]))
