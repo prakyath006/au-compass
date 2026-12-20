@@ -1024,6 +1024,17 @@ def default_followups(
     if plan.intent == "clarification" and plan.ambiguous_candidates:
         return [f"Tell me about {name.title()}" for name in plan.ambiguous_candidates[:3]]
 
+    approved_set = {p.lower() for p in release_products}
+    if {"au lit credit card", "au value savings account"}.issubset(approved_set):
+        verified = [
+            "What is the annual fee for AU LIT credit card?",
+            "What is the joining fee for AU LIT credit card?",
+            "What is the minimum monthly balance for AU Value Savings Account?",
+            "Am I eligible for AU Value Savings Account?",
+        ]
+        asked = (plan.english_query or "").strip().lower().rstrip("?.!")
+        return [q for q in verified if q.lower().rstrip("?.!") != asked][:3]
+
     prods = [p.title() for p in (plan.products or [])]
     if not prods and release_products:
         sample = [p.title() for p in release_products[:2]]
