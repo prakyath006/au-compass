@@ -655,7 +655,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
                 request.state.plan_ms = round((perf_counter() - plan_t0) * 1000, 2)
                 offline_approved = g4 and approved and settings.offline_data_dir is not None
-                if offline_approved:
+                if g4 and approved:
                     refusal = refusal_reason(cleaned)
                     if refusal or plan.policy_blocked:
                         mark_gap("policy_refusal", intent=plan.intent, release_id=active)
@@ -666,7 +666,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         return result("abstained", abstain("missing_source", language=plan.language).answer,
                                       active, language=plan.language)
                 recover_information = bool(
-                    offline_approved and settings.offline_inference_release and use_external
+                    g4 and approved and use_external
                     and plan.intent in {"information", "out_of_scope", "comparison", "eligibility", "clarification"}
                 )
                 direct_answer = None

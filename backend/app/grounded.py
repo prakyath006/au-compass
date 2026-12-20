@@ -1,4 +1,4 @@
-"""Constrained answer assembly for release-pinned informational retrieval."""
+"""Constrained answer assembly for release-pinned and live approved retrieval."""
 
 import re
 from typing import Literal
@@ -10,7 +10,7 @@ from app.banking_language import normalize_banking_language
 from app.g2_query import Answer, abstain
 from app.knowledge import verify_excerpt
 from app.search import Candidate
-from app.security import contains_model_instructions
+from app.security import contains_model_instructions, contains_sensitive_data
 
 
 _PAYMENT_DIRECTION = re.compile(
@@ -44,7 +44,16 @@ _PRODUCT_TYPES = tuple(re.compile(pattern, re.I) for pattern in (
     r"\b(?:rd|recurring deposit)\b|आरडी|आवर्ती जमा",
     r"\b(?:savings|current) account\b|बचत खाता|चालू खाता",
 ))
-_FOLLOWUP = re.compile(r"\b(?:after (?:that|booking it|opening it)|what about it|that same (?:account|deposit)|uske baad)\b|उसके बाद", re.I)
+_FOLLOWUP = re.compile(
+    r"\b(?:after (?:that|booking it|opening it)|once (?:booked|opened)|what about it|"
+    r"that same (?:account|deposit)|the same (?:account|deposit|plan)|existing plan|"
+    r"can i change|if i change|for the same|uske baad|iske baad|usmein|wahi)\b|उसके बाद|इसके बाद|उसी में",
+    re.I,
+)
+_MULTI_PART = re.compile(
+    r"\b(?:and|also|both|compare|comparison|difference|versus|vs|each|as well as|aur|dono|farq|fark)\b|और|दोनों|अंतर|तुलना",
+    re.I,
+)
 _TOPICS = tuple(re.compile(pattern, re.I) for pattern in (
     r"\bneft\b|national electronic funds transfer|एनईएफटी",
     r"\boverdraft\b|\bod\b|ओवरड्राफ्ट",
@@ -52,6 +61,24 @@ _TOPICS = tuple(re.compile(pattern, re.I) for pattern in (
     r"\b(?:cash )?withdrawal\b|निकासी", r"\bgst\b|जीएसटी",
     r"\bnon[- ]maintenance\b", r"\blocker\b|लॉकर",
 ))
+
+# Ordinary banking category, tenure, eligibility, and colloquial descriptors (never brand names).
+_GENERIC_MODIFIER_WORDS = frozenset({
+    "regular", "retail", "domestic", "resident", "non", "nre", "nro", "senior", "citizen",
+    "callable", "joint", "single", "existing", "new", "tax", "saving", "savings", "saver",
+    "fixed", "term", "recurring", "sweep", "in", "payout", "pay", "out", "cumulative",
+    "monthly", "quarterly", "annual", "yearly", "online", "digital", "basic", "standard",
+    "primary", "add", "on", "general", "normal", "common", "simple", "bank", "banking",
+    "account", "deposit", "card", "plan", "scheme", "facility", "product", "personal",
+    "wala", "wali", "wale", "mera", "meri", "mere", "apna", "apni", "ko", "ke", "ki", "ka",
+    "for", "the", "a", "an", "my", "our", "your", "this", "that",
+})
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_NUMERIC_TOKEN_RE = re.compile(r"\d+(?:,\d+)*(?:\.\d+)?")
+
+MAX_SHORTLIST_EXCERPTS = 5
+MAX_EXCERPT_CHARS = 1400
+MAX_TOTAL_EXCERPT_CHARS = 5600
 
 
 def refusal_reason(question: str) -> str | None:
@@ -84,16 +111,37 @@ _REFUSALS = {
 _LANGUAGE = {"en": 0, "hi": 1, "hinglish": 2}
 
 
+def _catalog_tokens(products: list[str]) -> set[str]:
+    tokens: set[str] = set()
+    for product in products:
+        for tok in re.findall(r"[a-z0-9]+", product.casefold()):
+            if tok:
+                tokens.add(tok)
+    return tokens
+
+
 def unindexed_branded_product(question: str, products: list[str]) -> bool:
-    """Keep direct searches for an explicitly named product inside the approved catalog."""
+    """Catalog-aware check: flag only non-descriptive brand tokens absent from the active catalog."""
     catalog = [product.casefold() for product in products]
-    generic = {"regular", "retail", "senior", "senior citizen", "callable", "non callable", "resident", "joint", "existing"}
+    known_tokens = _catalog_tokens(catalog)
     for match in re.finditer(
         r"\bAU\s+([a-z][a-z0-9-]*(?:\s+[a-z][a-z0-9-]*)?)\s+"
-        r"(?:credit card|savings account|current account|fixed deposit|term deposit|recurring deposit|fd|rd)\b", question, re.I
+        r"(?:credit card|savings account|current account|fixed deposit|term deposit|recurring deposit|account|deposit|card|fd|rd)\b",
+        question,
+        re.I,
     ):
-        name = match[1].casefold().replace("-", " ")
-        if name not in generic and not any(re.search(rf"\b{re.escape(name)}\b", product) for product in catalog):
+        raw_words = [w for w in re.split(r"[\s-]+", match[1].casefold()) if w]
+        if not raw_words:
+            continue
+        # Ignore ordinary category, tenure, eligibility, and colloquial descriptors.
+        distinctive = [w for w in raw_words if w not in _GENERIC_MODIFIER_WORDS]
+        if not distinctive:
+            continue
+        # If every distinctive token appears in an active catalog product name, it is known.
+        if any(all(re.search(rf"\b{re.escape(w)}\b", product) for w in distinctive) for product in catalog):
+            continue
+        # Any distinctive brand token absent from the entire active catalog indicates an unindexed product.
+        if any(w not in known_tokens for w in distinctive):
             return True
     return False
 
@@ -102,7 +150,9 @@ def personal_assessment(question: str) -> bool:
     return bool(re.search(
         r"\b(?:am i eligible|can i qualify|do i (?:qualify|meet)|check my eligibility|"
         r"does .{0,55} apply to me|meri .{0,45}(?:eligibility|patrata))\b"
-        r"|(?:मेरी|मुझे|मैं).{0,110}(?:पात्र|मेरे लिए लागू)", question, re.I
+        r"|(?:मेरी|मुझे|मैं).{0,110}(?:पात्र|मेरे लिए लागू)",
+        question,
+        re.I,
     ))
 
 
@@ -118,11 +168,18 @@ def refusal_text(reason: str, language: str) -> str:
     return _REFUSALS[reason][_LANGUAGE[language]]
 
 
+class RenderedClaim(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=1400)
+    citation_ids: list[str] = Field(min_length=1, max_length=5)
+
+
 class GroundedSelection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: Literal["answered", "clarification", "abstained"]
-    evidence_ids: list[str] = Field(max_length=3)
+    evidence_ids: list[str] = Field(max_length=MAX_SHORTLIST_EXCERPTS)
     missing: Literal["none", "product", "employment", "holder", "deposit_type", "lien", "deposit_type_and_lien"]
+    rendered_claims: list[RenderedClaim] = Field(default_factory=list, max_length=MAX_SHORTLIST_EXCERPTS)
 
 
 _CONDITIONS = {
@@ -138,29 +195,103 @@ _CONDITIONS = {
 }
 
 
+def _normalise_numbers(text: str) -> set[str]:
+    return {tok.replace(",", "") for tok in _NUMERIC_TOKEN_RE.findall(text)}
+
+
+def _validate_rendered_claims(
+    rendered: list[RenderedClaim],
+    offered_by_id: dict[str, Candidate],
+    allowed_ids: set[str],
+    language: str,
+) -> list[Claim] | None:
+    """Accept translated/paraphrased claims only if IDs, numbers, language and safety checks pass."""
+    if not rendered or language == "en":
+        return None
+    verified: list[Claim] = []
+    for item in rendered:
+        if (
+            not item.citation_ids
+            or len(set(item.citation_ids)) != len(item.citation_ids)
+            or not set(item.citation_ids) <= allowed_ids
+        ):
+            return None
+        clean_text = item.text.strip()
+        if not clean_text or contains_model_instructions(clean_text) or contains_sensitive_data(clean_text):
+            return None
+        if language == "hi" and not _DEVANAGARI_RE.search(clean_text):
+            return None
+        source_concat = " ".join(offered_by_id[cid].citation.excerpt for cid in item.citation_ids)
+        # Every numeric token in the rendered claim must be present in its own cited evidence.
+        if not _normalise_numbers(clean_text).issubset(_normalise_numbers(source_concat)):
+            return None
+        verified.append(Claim(text=clean_text, citation_ids=list(item.citation_ids)))
+    return verified or None
+
+
 def evidence_shortlist(conn, release: str, candidates: list[Candidate], question: str,
                        products: list[str]) -> list[Candidate]:
-    """Filter evidence before it leaves the process. Keep whole excerpts within the approved payload bound."""
+    """Coverage-aware, deduplicated shortlist bounded by excerpt count and total payload size."""
     available = frozenset(int(item.citation.id) for item in candidates)
     query = normalize_banking_language(question)
     exact_value = bool(_EXACT_VALUE.search(query) and _FINANCIAL_VALUE.search(query))
     topics = [topic for topic in _TOPICS if topic.search(query)] if exact_value else []
-    selected: list[Candidate] = []
+    is_multipart = bool(_MULTI_PART.search(query) or len(products) >= 2)
+    target_cap = MAX_SHORTLIST_EXCERPTS if is_multipart else 3
+
+    eligible: list[Candidate] = []
+    seen_bodies: set[str] = set()
     for candidate in candidates:
         citation = candidate.citation
-        if len(citation.excerpt) > 1400 or contains_model_instructions(citation.excerpt):
+        if len(citation.excerpt) > MAX_EXCERPT_CHARS or contains_model_instructions(citation.excerpt):
+            continue
+        norm_body = " ".join(citation.excerpt.casefold().split())
+        if norm_body in seen_bodies:
             continue
         if exact_value and not _SOURCE_VALUE.search(citation.excerpt):
             continue
         if topics and not all(topic.search(citation.locator + " " + citation.excerpt) for topic in topics):
             continue
         if verify_excerpt(conn, release, citation, available):
-            selected.append(candidate)
-        if len(selected) >= 3 and all(any(candidate.product == product for candidate in selected) for product in products):
+            seen_bodies.add(norm_body)
+            eligible.append(candidate)
+
+    if not eligible:
+        return []
+
+    # Round-robin across (product, url) buckets so one product/page cannot starve another.
+    buckets: dict[tuple[str, str], list[Candidate]] = {}
+    for candidate in eligible:
+        key = (candidate.product, candidate.citation.url)
+        buckets.setdefault(key, []).append(candidate)
+
+    # Prioritise explicitly requested products first.
+    ordered_keys = sorted(
+        buckets.keys(),
+        key=lambda k: (0 if k[0] in products else 1, -len(buckets[k])),
+    )
+
+    selected: list[Candidate] = []
+    total_chars = 0
+    depth = 0
+    while len(selected) < target_cap:
+        added_this_round = False
+        for key in ordered_keys:
+            items = buckets[key]
+            if depth < len(items):
+                cand = items[depth]
+                c_len = len(cand.citation.excerpt)
+                if total_chars + c_len <= MAX_TOTAL_EXCERPT_CHARS:
+                    selected.append(cand)
+                    total_chars += c_len
+                    added_this_round = True
+                    if len(selected) >= target_cap:
+                        break
+        if not added_this_round:
             break
-    leads = [next((candidate for candidate in selected if candidate.product == product), None) for product in products]
-    ordered = {item.citation.id: item for item in [*(item for item in leads if item is not None), *selected]}
-    return list(ordered.values())[:3]
+        depth += 1
+
+    return selected
 
 
 def assemble_grounded(conn, release: str, raw: str, offered: list[Candidate], language: str,
@@ -195,6 +326,13 @@ def assemble_grounded(conn, release: str, raw: str, offered: list[Candidate], la
         return abstain("insufficient_evidence", language=language)
     if set(products) - {item.product for item in picks}:
         return abstain("insufficient_evidence", language=language)
+
+    # Prefer strictly validated localized claims for Hindi/Hinglish; fall back safely to verbatim source text.
+    allowed_ids = set(choice.evidence_ids)
+    localized = _validate_rendered_claims(choice.rendered_claims, offered_by_id, allowed_ids, language)
+    if localized is not None:
+        return Answer("answered", "\n\n".join(claim.text for claim in localized), citations, localized)
+
     claims = []
     for citation in citations:
         body = citation.excerpt
