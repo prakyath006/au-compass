@@ -45,6 +45,17 @@ from app.g2_query import (
     render_social_prefix,
 )
 from app.gaps import classify_gap, issue_feedback_token, record_feedback
+from app.grounded import (
+    GroundedSelection,
+    assemble_grounded,
+    evidence_shortlist,
+    explicit_followup,
+    personal_assessment,
+    refusal_reason,
+    refusal_text,
+    uncertain_product_type,
+    unindexed_branded_product,
+)
 from app.knowledge import blocked_evidence, verify_excerpt
 from app.model_adapters import (
     ModelAdapter,
@@ -71,6 +82,7 @@ from app.planner import (
 from app.published_deposits import answer_published_deposit
 from app.recovery import SAFETY_LOCK, RecoveryStore, RecoveryUnavailable, require_ready
 from app.retrieval import active_release, retrieve
+from app.search import search
 from app.security import contains_sensitive_data, sanitize
 
 logger = logging.getLogger("uvicorn.error").getChild("compass")
@@ -315,6 +327,7 @@ class RequestBoundary:
                 log_record.update(
                     admission_wait_ms=round(float(state.get("admission_wait_ms") or 0.0), 2),
                     answer_path=state.get("answer_path"),
+                    gap_reason=state.get("gap_reason"),
                     retrieval_ms=round(retrieval_ms, 2),
                     rule_ms=round(rule_ms, 2),
                     model_ms=round(model_ms, 2),
@@ -576,6 +589,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         def mark_gap(reason_code: str, *, product: str | None = None, intent: str | None = None, release_id: str | None = None):
             cat, prod, req_intent, code = classify_gap(reason_code, product=product, intent=intent)
             request.state.gap = (cat, prod, req_intent, code, release_id)
+            request.state.gap_reason = code
 
         cleaned = sanitize(body.query)
         if not cleaned or len(cleaned) > MAX_QUERY_LENGTH:
@@ -640,6 +654,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     explicit_intent=body.intent,
                 )
                 request.state.plan_ms = round((perf_counter() - plan_t0) * 1000, 2)
+                offline_approved = g4 and approved and settings.offline_data_dir is not None
+                if offline_approved:
+                    refusal = refusal_reason(cleaned)
+                    if refusal or plan.policy_blocked:
+                        mark_gap("policy_refusal", intent=plan.intent, release_id=active)
+                        return result("abstained", refusal_text(refusal or "source", plan.language),
+                                      active, language=plan.language)
+                    if unindexed_branded_product(cleaned, release_products + suspended):
+                        mark_gap("missing_source", intent=plan.intent, release_id=active)
+                        return result("abstained", abstain("missing_source", language=plan.language).answer,
+                                      active, language=plan.language)
+                recover_information = bool(
+                    offline_approved and settings.offline_inference_release and use_external
+                    and plan.intent in {"information", "out_of_scope", "comparison", "eligibility", "clarification"}
+                )
                 direct_answer = None
                 direct_path = "verified_structured_fact"
                 if g4 and not settings.simulated_test_provider:
@@ -652,8 +681,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     kind = direct_fact_kind(cleaned, plan, resolution)
                     if direct_answer is None and kind and plan.products[0] not in suspended:
                         direct_answer = answer_direct_fact(phase1, active, plan.products[0], kind, plan.language, plan.operands)
-                    if (direct_answer is None and settings.offline_data_dir is not None and plan.intent == "information"
-                            and plan.unknown_product_mention and not plan.policy_blocked):
+                    if (direct_answer is None and offline_approved and plan.intent == "information"
+                            and not plan.policy_blocked):
                         direct_answer = answer_exact_faq(phase1, active, cleaned, plan.products)
                         direct_path = "local_retrieval"
                     if direct_answer is None and settings.offline_data_dir is not None:
@@ -673,7 +702,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 model = None
                 try:
                     # Unified bounded LLM planner when deterministic interpretation leaves open NLP work.
-                    if direct_answer is None and use_external and should_use_model_planner(plan, cleaned, use_external):
+                    if (direct_answer is None and use_external and not recover_information
+                            and should_use_model_planner(plan, cleaned, use_external)):
                         model = (
                             SimulatedTestProvider(settings)
                             if settings.simulated_test_provider
@@ -749,7 +779,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         )
 
                     # Explicit unknown product: abstain cleanly with zero unrelated evidence.
-                    if plan.unknown_product_mention and direct_answer is None:
+                    if plan.unknown_product_mention and direct_answer is None and not recover_information:
                         mark_gap(
                             "missing_source",
                             product=plan.unknown_product_mention,
@@ -760,7 +790,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         return result("abstained", msg, active, language=plan.language)
 
                     # Ambiguous alias / ambiguous multi-product reference: clarify candidates safely.
-                    if plan.intent == "clarification" or plan.ambiguous_candidates:
+                    if (plan.intent == "clarification" or plan.ambiguous_candidates) and not recover_information:
                         cand_list = ", ".join(name.title() for name in plan.ambiguous_candidates)
                         clarification_q = (
                             {
@@ -787,7 +817,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
                     # Policy refusal or unsupported domain.
                     if plan.policy_blocked or (
-                        plan.intent == "out_of_scope" and (direct_answer is None or direct_answer.status != "answered")
+                        plan.intent == "out_of_scope" and not recover_information
+                        and (direct_answer is None or direct_answer.status != "answered")
                     ):
                         gap_code = "policy_refusal" if plan.policy_blocked else "unsupported_banking_domain"
                         mark_gap(
@@ -804,7 +835,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         )
 
                     # Missing product for bare contextual follow-up ("apply jointly", "what is its balance").
-                    if not plan.products and plan.intent in {"fee", "eligibility"}:
+                    if not plan.products and plan.intent in {"fee", "eligibility"} and not recover_information:
                         mark_gap("ambiguous_product", intent=plan.intent, release_id=active)
                         q_msg = {
                             "en": "Which indexed product should I assess?",
@@ -821,12 +852,101 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
                     final_valid = True
                     explicit_products = plan.products if plan.products else None
+                    if (recover_information and direct_answer is None and plan.products
+                            and plan.intent in {"comparison", "eligibility"}):
+                        phase1 = fence.acquire(lock_shared=True)
+                        probe_release = ready_release(phase1, settings)
+                        if not probe_release:
+                            mark_gap("release_unavailable")
+                            return result("unavailable", "The knowledge release is unavailable.", http_status=503)
+                        if probe_release != active:
+                            mark_gap("release_changed", intent=plan.intent, release_id=probe_release)
+                            return result("abstained", abstain("release_changed", language=plan.language).answer,
+                                          probe_release, language=plan.language)
+                        typed = execute_structured_plan(phase1, active, plan, explicit_intent=body.intent)
+                        if typed.status != "abstained" and (plan.intent != "eligibility" or typed.traces or typed.claims):
+                            direct_answer, direct_path = typed, "structured_plan"
+                        else:
+                            fence.release()
                     # Unified retrieval / rule execution across ALL languages (no bypass on translation!).
                     if direct_answer is not None:
                         serving = phase1
                         solution = direct_answer
                         request.state.answer_path = direct_path
                         request.state.rule_ms = solution.rule_ms or 0.0
+                    elif recover_information:
+                        request.state.answer_path = "grounded_information"
+                        model = ModelAdapter(settings, engine=engine, corpus=corpus,
+                                             max_attempts=settings.max_provider_attempts_per_request)
+                        search_question = cleaned
+                        prior_scope = sess_state.products if not plan.products and explicit_followup(cleaned) else []
+                        context_scope = plan.products if plan.uses_session_context else prior_scope
+                        if context_scope:
+                            search_question = f"{' '.join(context_scope)} {cleaned}"
+                        embed_budget = deadline.budget_for(reserve_downstream=1.0, min_stage=0.5)
+                        embedding = None
+                        if embed_budget is not None:
+                            try:
+                                embedding = model.embed([search_question], timeout_override=embed_budget)[0]
+                            except (ProviderUnavailable, ProviderTimeout):
+                                request.state.skipped_selection = True
+                        serving = fence.acquire(lock_shared=True)
+                        current_active = ready_release(serving, settings)
+                        if not current_active:
+                            mark_gap("release_unavailable")
+                            return result("unavailable", "The knowledge release is unavailable.", http_status=503)
+                        if current_active != active:
+                            mark_gap("release_changed", intent=plan.intent, release_id=current_active)
+                            return result("abstained", abstain("release_changed", language=plan.language).answer,
+                                          current_active, language=plan.language)
+                        retrieve_started = perf_counter()
+                        scope = explicit_products if (resolution.resolution_notes in (["exact"], ["alias"])
+                                                      or plan.uses_session_context) else prior_scope
+                        candidates = search(serving, active, search_question, limit=settings.retrieval_k,
+                                            constant=settings.rrf_constant, explicit_products=scope,
+                                            semantic=(model, embedding) if embedding is not None else None,
+                                            prefer_semantic=True)
+                        requested_scope = scope or []
+                        offered = evidence_shortlist(serving, active, candidates, cleaned, requested_scope)
+                        request.state.retrieval_ms = (perf_counter() - retrieve_started) * 1000
+                        solution = abstain("insufficient_evidence" if candidates else "missing_source", language=plan.language)
+                        decision_budget = deadline.budget_for(reserve_downstream=0.25, min_stage=1.0)
+                        if offered and decision_budget is not None:
+                            fence.release()
+                            try:
+                                requires_conditions = plan.intent == "eligibility" or personal_assessment(cleaned)
+                                raw = model.ground_information(
+                                    cleaned, plan.language,
+                                    [{"id": item.citation.id, "excerpt": item.citation.excerpt} for item in offered],
+                                    schema=GroundedSelection.model_json_schema(),
+                                    clarification_only=requires_conditions,
+                                    timeout_override=decision_budget,
+                                )
+                            except (ProviderUnavailable, ProviderTimeout):
+                                raw = None
+                                request.state.skipped_selection = True
+                            serving = fence.acquire(lock_shared=True)
+                            current_active = ready_release(serving, settings)
+                            if not current_active:
+                                mark_gap("release_unavailable")
+                                return result("unavailable", "The knowledge release is unavailable.", http_status=503)
+                            if current_active != active or any(p in _suspended_products(serving, active) for p in plan.products):
+                                mark_gap("release_changed", intent=plan.intent, release_id=current_active)
+                                return result("abstained", abstain("release_changed", language=plan.language).answer,
+                                              current_active, language=plan.language)
+                            if raw:
+                                solution = assemble_grounded(
+                                    serving, active, raw, offered, plan.language,
+                                    clarification_only=requires_conditions,
+                                    ambiguous_product=bool(plan.ambiguous_candidates or plan.intent == "clarification"
+                                                           or uncertain_product_type(cleaned)),
+                                    products=tuple(requested_scope),
+                                )
+                                if solution.status == "answered" and not plan.products:
+                                    cited_ids = {citation.id for citation in solution.citations}
+                                    matched = {item.product for item in offered if item.citation.id in cited_ids and item.product}
+                                    if len(matched) == 1:
+                                        plan = plan.model_copy(update={"products": list(matched)})
                     elif not use_external:
                         serving = phase1
                         request.state.answer_path = "local_retrieval" if plan.intent == "information" else "structured_plan"

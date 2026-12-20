@@ -129,9 +129,12 @@ def search(
     semantic: tuple[EmbeddingProvider, list[float]] | None = None,
     vector_only: bool = False,
     explicit_products: list[str] | None = None,
+    prefer_semantic: bool = False,
 ) -> list[Candidate]:
     terms = terms_for(question)
-    if not terms or len(terms) > 24 or not 1 <= limit <= 30:
+    if prefer_semantic and semantic is not None:
+        terms = terms[:24]
+    if (not terms and not (prefer_semantic and semantic is not None)) or len(terms) > 24 or not 1 <= limit <= 30:
         return []
     groups = [" OR ".join(_VARIANTS.get(term, (term,))) for term in terms]
     if explicit_products is not None:
@@ -148,7 +151,7 @@ def search(
     values = {"release": release, "lexical": " OR ".join(groups), "products": products, "limit": limit}
     keyword = (
         []
-        if vector_only
+        if vector_only or not groups
         else list(
             connection.execute(
                 text(
@@ -171,7 +174,8 @@ def search(
         vector_ids = similarity(
             connection, release, provider.model, provider.dimensions, vector, limit, products=products
         )
-    ranking = reciprocal_rank_fusion([keyword, vector_ids], constant)[:limit]
+    rankings = [keyword, vector_ids, vector_ids] if prefer_semantic else [keyword, vector_ids]
+    ranking = reciprocal_rank_fusion(rankings, constant)[:limit]
     if not ranking:
         return []
     rows = connection.execute(

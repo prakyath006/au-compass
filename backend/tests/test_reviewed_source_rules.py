@@ -317,13 +317,11 @@ def test_reviewed_rules_through_customer_and_admin_api(tmp_path, monkeypatch):
                     "data": [{"index": 0, "embedding": vector}], "usage": {"prompt_tokens": 8, "total_tokens": 8}})
             kind = payload["text"]["format"]["name"]
             stages.append(kind)
-            if kind == "query_plan":
-                result = {"intent": "information", "language": "hi", "product_mentions": ["Blue Orchard"],
-                          "attributes": ["eligibility"], "english_query": "Blue Orchard eligibility"}
-            else:
-                assert kind == "evidence_selection"
-                offered = json.loads(payload["input"])["evidence"]
-                result = {"evidence_ids": ["9999999" if bad_selection else offered[0]["id"]]}
+            assert kind == "grounded_information"
+            offered = json.loads(payload["input"])["evidence"]
+            assert 1 <= len(offered) <= 3 and all(len(item["excerpt"]) <= 1400 for item in offered)
+            result = {"status": "answered", "missing": "none",
+                      "evidence_ids": ["9999999" if bad_selection else offered[0]["id"]]}
             return httpx.Response(200, json={"output": [{"type": "message", "content": [
                 {"type": "output_text", "text": json.dumps(result)}
             ]}], "usage": {"input_tokens": 80, "output_tokens": 20, "total_tokens": 100}})
@@ -336,15 +334,17 @@ def test_reviewed_rules_through_customer_and_admin_api(tmp_path, monkeypatch):
                 question = {"query": "Blue Orchard की प्रकाशित शर्तें ज़रा समझाइए।", "language": "hi"}
                 result = client.post("/api/v1/query", json=question).json()
                 assert result["status"] == "answered" and result["citations"][0]["url"] == rows[0]["url"], result
-                assert stages == ["query_plan", "embedding", "evidence_selection"]
+                assert stages == ["embedding", "grounded_information"]
                 stages.clear()
                 bad_selection = True
                 result = client.post("/api/v1/query", json=question).json()
                 assert result["status"] == "abstained" and not result["citations"], result
-                assert stages == ["query_plan", "embedding", "evidence_selection"]
+                assert stages == ["embedding", "grounded_information"]
                 stages.clear()
                 fee = client.post("/api/v1/query", json={"query": "What is the annual fee for Dove Credit Card?"}).json()
                 assert fee["status"] == "answered" and not stages
+                action = client.post("/api/v1/query", json={"query": "मेरे खाते से ₹6,200 का भुगतान कर दीजिए।"}).json()
+                assert action["status"] == "abstained" and "भुगतान" in action["answer"] and not stages
                 wrong = live.model_copy(update={"offline_inference_release": "approved-" + "f" * 64})
                 with TestClient(create_app(wrong)) as unpinned:
                     assert unpinned.get("/readyz").status_code == 503 and not stages
