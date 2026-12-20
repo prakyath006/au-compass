@@ -28,7 +28,7 @@ const copyByLang: Record<Language, {
   stage2: string
 }> = {
   en: {
-    placeholder: 'Ask AU Compass about savings accounts, eligibility, balances, or fees',
+    placeholder: 'Ask about AU Value Savings Account, AU Fixed Deposits, or AU LIT Credit Card',
     ask: 'Send',
     answered: 'AU Compass',
     clarification: 'Quick clarification',
@@ -38,7 +38,7 @@ const copyByLang: Record<Language, {
     stage2: 'Checking verified terms and calculations…',
   },
   hi: {
-    placeholder: 'बचत खातों, न्यूनतम बैलेंस, शुल्क या पात्रता के बारे में पूछें',
+    placeholder: 'AU Value Savings Account, AU Fixed Deposits या AU LIT Credit Card के बारे में पूछें',
     ask: 'भेजें',
     answered: 'AU Compass',
     clarification: 'थोड़ी और जानकारी',
@@ -48,7 +48,7 @@ const copyByLang: Record<Language, {
     stage2: 'सत्यापित शर्तें और नियम जांचे जा रहे हैं…',
   },
   hinglish: {
-    placeholder: 'Accounts, minimum balance, fees ya eligibility ke baare mein poochhein',
+    placeholder: 'AU Value Savings Account, AU Fixed Deposits ya AU LIT Credit Card ke baare mein poochhein',
     ask: 'Bhejein',
     answered: 'AU Compass',
     clarification: 'Chhoti si jaankari aur chahiye',
@@ -59,6 +59,7 @@ const copyByLang: Record<Language, {
   },
 }
 
+const voiceEnabled = import.meta.env.VITE_ENABLE_VOICE_INPUT === 'true'
 const parameters = new URLSearchParams(location.search)
 const embedded = parameters.get('embed') === '1'
 if (embedded && window.parent !== window) {
@@ -328,10 +329,10 @@ function App() {
     { glyph: '✓', label: 'Check eligibility', question: 'Am I eligible for Juniper Savings for an urban branch and online application?' },
     { glyph: '≡', label: 'Fees & statements', question: 'What is the monthly minimum balance for Maple Savings?' },
   ] : [
-    { glyph: '↔', label: 'Compare products', question: 'Compare savings accounts' },
-    { glyph: '✓', label: 'Check eligibility', question: 'What are the published eligibility conditions for savings accounts?' },
-    { glyph: '₹', label: 'Balances & fees', question: 'Which savings accounts have minimum balance requirements?' },
-    { glyph: '≡', label: 'Statements & support', question: 'What is a bank statement?' },
+    { glyph: '₹', label: 'AU LIT annual fee', question: 'What is the annual fee for AU LIT credit card?' },
+    { glyph: '✓', label: 'AU LIT joining fee', question: 'What is the joining fee for AU LIT credit card?' },
+    { glyph: '↔', label: 'Value Savings balance', question: 'What is the minimum monthly balance for AU Value Savings Account?' },
+    { glyph: '≡', label: 'Value Savings eligibility', question: 'Am I eligible for AU Value Savings Account?' },
   ]
 
   const scopeBadge = sourceScope === 'fixture' ? 'Illustrative dataset' : sourceScope === 'approved' ? 'Verified sources' : 'Connecting…'
@@ -416,7 +417,7 @@ function App() {
             <textarea ref={input} id="question" value={question} maxLength={500} required
               placeholder={activePrompt} onKeyDown={onKeyDown} onChange={event => setQuestion(event.target.value)} rows={1} />
             <div className="composer-actions">
-              {api !== null && <VoiceInput api={api} language={display} onTranscript={setQuestion} />}
+              {api !== null && voiceEnabled && <VoiceInput api={api} language={display} onTranscript={setQuestion} />}
               <button type="submit" className="primary-button ask-button" aria-label={display === 'hi' ? 'कम्पास से पूछें' : display === 'hinglish' ? 'Compass se poochhein' : 'Ask Compass'} disabled={!question.trim() || loading || api === null}>{copy.ask} <span className="send-icon" aria-hidden="true" /></button>
             </div>
           </form>
@@ -489,7 +490,7 @@ function App() {
               <div className="welcome-hero">
                 <p className="section-kicker">Conversational banking intelligence</p>
                 <h1>Clear answers on accounts, eligibility, and fees.</h1>
-                <p className="welcome-lead">Ask naturally in English, Hindi, or Hinglish. Compare savings options side by side, check minimum balance thresholds, and verify every answer against source citations.</p>
+                <p className="welcome-lead">Ask about published terms for <strong>AU Value Savings Account</strong>, <strong>AU Fixed Deposits</strong>, and <strong>AU LIT Credit Card</strong>. Every answer cites verified sources and abstains when evidence is unavailable.</p>
               </div>
               {transientAlert && <p role="alert" className="message-error">{transientAlert}</p>}
               {sourceScope !== null && <section aria-labelledby="discover-heading" className="discovery">
@@ -569,7 +570,7 @@ function App() {
               <textarea ref={input} id="question" aria-describedby="question-hint" value={question} maxLength={500} required
                 placeholder={activePrompt} onKeyDown={onKeyDown} onChange={event => setQuestion(event.target.value)} rows={2} />
               <div className="composer-actions">
-                {api !== null && <VoiceInput api={api} language={display} onTranscript={setQuestion} />}
+                {api !== null && voiceEnabled && <VoiceInput api={api} language={display} onTranscript={setQuestion} />}
                 <button type="submit" className="primary-button ask-button" aria-label={display === 'hi' ? 'कम्पास से पूछें' : display === 'hinglish' ? 'Compass se poochhein' : 'Ask Compass'} disabled={!question.trim() || loading || api === null}>{copy.ask} <span className="send-icon" aria-hidden="true" /></button>
               </div>
             </form>

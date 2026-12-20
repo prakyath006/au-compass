@@ -106,7 +106,7 @@ export function VoiceInput({ api, language, onTranscript }: { api: string; langu
         ? 'Voice transcription could not process that clip. Please type instead.'
         : 'Could not transcribe clearly. Please try again or type.')
     } catch {
-      setMessage('Voice service could not be reached. Please type below.')
+      setMessage('Voice input is not enabled in this demo. Please type your question.')
     } finally {
       setAudio(null)
       setPending(false)

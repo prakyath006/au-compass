@@ -575,9 +575,10 @@ def extract_operands(query: str, provided: Assessment | None = None) -> Assessme
         elif re.search(r"\bi am an existing customer\b|\bexisting customer\b", lowered):
             values["existing_customer"] = True
     citizenship = {
-        not bool(match[1])
+        not bool(match[1] or match[2])
         for match in re.finditer(
-            r"\bi am (not )?(?:(?:aged )?\d{1,3}(?: years old)? and )?(?:an indian citizen|a citizen of india)\b",
+            r"\bi am (not )?(?:(?:aged )?\d{1,3}(?: years old)?\s*(?:and|,)\s*)?(?:an indian citizen|a citizen of india)\b"
+            r"|\b(not )?(?:an )?indian citizen\b",
             lowered,
         )
     }
