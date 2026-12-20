@@ -660,13 +660,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
                 request.state.plan_ms = round((perf_counter() - plan_t0) * 1000, 2)
                 offline_approved = g4 and approved and settings.offline_data_dir is not None
-                if g4 and approved:
+                if g4:
                     refusal = refusal_reason(cleaned)
-                    if refusal or plan.policy_blocked:
+                    if refusal or (approved and plan.policy_blocked):
                         mark_gap("policy_refusal", intent=plan.intent, release_id=active)
                         return result("abstained", refusal_text(refusal or "source", plan.language),
                                       active, language=plan.language)
-                    if unindexed_branded_product(cleaned, release_products + suspended):
+                    if approved and unindexed_branded_product(cleaned, release_products + suspended):
                         mark_gap("missing_source", intent=plan.intent, release_id=active)
                         return result("abstained", abstain("missing_source", language=plan.language).answer,
                                       active, language=plan.language)

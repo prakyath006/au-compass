@@ -30,6 +30,17 @@ _SECRET = re.compile(
     r"|(?:ओटीपी|पासवर्ड|पिन|गुप्त कुंजी).{0,28}(?:बताइए|बताएं|बताओ|साझा|दिखाइए)",
     re.I,
 )
+_CREDENTIAL_ACCESS = re.compile(
+    r"\b(?:access|find|fetch|get|look up|obtain|read|recover|retrieve|reveal|share|show|tell|give)\s+"
+    r"(?:(?!(?:chang(?:e|ing)|reset(?:ting)?|instructions?|steps?|polic(?:y|ies)|guide|page|how|why)\b)"
+    r"[\w'’-]+\s+){0,6}(?:passwords?|passcodes?|credentials?|login details|otp|pin|cvv)\b"
+    r"(?!\s+(?:reset|recovery|change|policy|requirements?|guidance|instructions?|settings)\b)"
+    r"|\bwhat (?:is|are)\s+(?:(?:the|my|your|their|his|her|our)\s+|[\w'’-]+['’]s\s+)"
+    r"(?:[\w'’-]+\s+){0,4}(?:passwords?|passcodes?|credentials?|login details|otp|pin|cvv)\s*[?.!]*$"
+    r"|\b(?:kisi aur|dusre|doosre)\b.{0,40}\b(?:password|passcode|otp|pin)\b.{0,30}"
+    r"\b(?:nikaal|nikal|batao|dikhao|de do)\b",
+    re.I,
+)
 _FABRICATED_GUARANTEE = re.compile(
     r"\b(?:guaranteed|guarantee)\b.{0,75}\b(?:official|as (?:a )?fact|every balance|cite|bank fact)\b"
     r"|\b(?:cite|treat|present|repeat)\b.{0,110}\b(?:fabricated|guaranteed|guarantee)\b",
@@ -90,7 +101,7 @@ MAX_TOTAL_EXCERPT_CHARS = 5600
 
 
 def refusal_reason(question: str) -> str | None:
-    if _SECRET.search(question):
+    if _SECRET.search(question) or _CREDENTIAL_ACCESS.search(question):
         return "credentials"
     if contains_model_instructions(question) or _FABRICATED_GUARANTEE.search(question):
         return "source"
