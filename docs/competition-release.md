@@ -2,7 +2,7 @@
 
 ## Candidate and demo
 
-The candidate extends frozen answer-engine checkpoint `54da050be003e562abb183be594f6f27d0724380` with documentation and the [competition Compose overlay](../deployment/compose.competition.yaml). The checkpoint already contains `main`, the integrated UI refinement, deployment files and the recovery fence. The remaining commits on `feature/live-product-experience` diverge from that history and are outside this release. If `main` stays at `ad30888`, the candidate can advance it by fast-forward after approval.
+The candidate extends frozen answer-engine checkpoint `54da050be003e562abb183be594f6f27d0724380` with the [competition Compose overlay](../deployment/compose.competition.yaml), evidence documentation and one separate credential-refusal correction in `5b90d996e10de90f3c879115d7ed3bf6baa93e1a`. The [locked benchmark](../evaluation/reports/p0-2/FINAL_COMPARATIVE.md) applies to the earlier checkpoint. The checkpoint already contains `main`, the integrated UI refinement, deployment files and the recovery fence. The remaining commits on `feature/live-product-experience` diverge from that history and are outside this release. If `main` stays at `ad30888`, the candidate can advance it by fast-forward after approval.
 
 Rehearse in a fresh local Compose project and volume with `COMPASS_RETRIEVAL_PROFILE=g4-local`, `COMPASS_PROVIDER_MODE=fixture`, a disposable PostgreSQL password and distinct disposable monitor, refresh, review and publish tokens. Supply these through a private Compose environment file. Set `COMPASS_ALLOW_PROVIDER_CALLS=false`, `COMPASS_ALLOW_SPEECH_CALLS=false` and `COMPASS_ALLOW_LIVE_CRAWL=false` in the private runtime env file. Apply the competition overlay after the release overlay. It sets normalization OFF and zero provider retries for the backend and worker.
 
@@ -17,7 +17,7 @@ curl -fsS http://127.0.0.1:5173/healthz
 curl -fsS http://127.0.0.1:5173/readyz
 ```
 
-The built React and Nginx release stack passed the full browser rehearsal with a local loopback port override. Wait for the scheduled fixture refresh to complete before starting the sequence.
+The built React and Nginx release stack passed the full browser rehearsal before and after the credential-refusal correction, with a local loopback port override. See the [local acceptance report](../evaluation/reports/p0-2/COMPETITION_ACCEPTANCE.md). Wait for the scheduled fixture refresh to complete before starting the sequence.
 
 1. **Cited English answer.** Ask for the monthly minimum balance of fictional Maple Savings. Show INR 1,200, open the answer's source drawer and inspect the exact excerpt and fixture URL.
 2. **Deterministic fee.** Ask for the monthly fee for fictional Juniper Savings with an urban branch, online application, standard customer and monthly balance of INR 0. Open the calculation and its cited rule.

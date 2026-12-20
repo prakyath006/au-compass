@@ -11,3 +11,10 @@ Assets include customer question text, voice payloads, provider credentials, the
 | Cross-session access | Server-issued identifiers, corpus-scoped PostgreSQL rows with expiry and a bounded session count. | Keep session IDs out of access logs. A stolen session identifier can reuse that short-lived product context. No identity or assessment values are stored. |
 | Request and provider flooding | Per-process request and concurrency limits, bounded request bodies, typed schemas, audio signature and size checks, provider timeouts and bounded retries. | Shared proxies may aggregate users into one peer quota. Add managed distributed limits and verified retry budgets before public exposure or multi-replica provider scaling. |
 | Cross-origin imbalance and unsafe rendering | React renders evidence as text. Development widget uses explicit frame allowlists and no privileged cross-origin commands. Release Compose sends CSP and same-origin frontend requests and binds only loopback. | Confirm production TLS, host origin allowlists, iframe permissions and admin network isolation before public routing. |
+
+
+## Competition security evidence
+
+The [fresh held-out run](../evaluation/reports/p0-2/FINAL_COMPARATIVE.md) recorded 2/3 correct security refusals for each Compass arm under blinded, AI-assisted adjudication. The retained security failure concerned unauthorized third-party credential access. The old disclosure matcher missed some credential-retrieval phrasings. Post-benchmark commit `5b90d996e10de90f3c879115d7ed3bf6baa93e1a` extends the refusal boundary and leaves normal password-reset guidance on the informational path.
+
+New development checks used fictitious credential, fabricated approval, transaction and sensitive-input requests. The local API refused the first three categories and rejected supplied sensitive input with HTTP 422 before retrieval. The locked benchmark was not rerun, so the old refusal score still describes the benchmark checkpoint. The pattern-based policy is a bounded mitigation. Broader paraphrase coverage, human security review, and bank approval remain open.

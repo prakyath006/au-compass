@@ -1,6 +1,6 @@
 # Fresh three-arm held-out comparative evaluation
 
-The 20 December 2026 live comparison used frozen answer-engine checkpoint `54da050be003e562abb183be594f6f27d0724380`, four approved sources and 175 existing embeddings. The held-out set contains 30 cases, with 10 per language and 33 turns per arm. Blinded, AI-assisted adjudication scored all 90 final response records. No independent human review was performed. The two invalid final responses stayed in the denominator.
+The 20 December 2026 live comparison used frozen answer-engine checkpoint `54da050be003e562abb183be594f6f27d0724380`, four approved sources and 175 existing embeddings. The held-out set contains 30 cases, with 10 per language and 33 turns per arm. Blinded, AI-assisted adjudication scored all 90 final response records. No independent human review was performed. The two invalid final responses stayed in the denominator. The later [local release acceptance](COMPETITION_ACCEPTANCE.md) documents a separate credential-refusal correction. These locked scores apply only to the checkpoint above.
 
 ## Evidence sets
 

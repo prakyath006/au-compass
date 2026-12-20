@@ -8,6 +8,33 @@ The scoped bank deployment imports manually saved documents through the offline 
 
 The private Mumbai rehearsal uses a single EC2 host, a loopback frontend and IAM-authorised SSM forwarding. Database access stays on the application network, and the recovery fence is stored separately from PostgreSQL. The topology has a single host and Availability Zone. Public HTTPS is a separate organiser approval gate.
 
+## Competition data flow
+
+```mermaid
+flowchart LR
+    Web[Customer page or embedded widget] --> Edge[Loopback Nginx]
+    Edge --> API[FastAPI query admission]
+    API --> Gate{Sensitive input or unsafe action}
+    Gate -->|Reject or refuse| Reply[Response and citations when supported]
+    Gate -->|Informational| Rules[Reviewed rules or scoped evidence selection]
+    Rules <--> Store[(PostgreSQL and pgvector)]
+    Rules --> Fence[Release freshness, quarantine and evidence checks]
+    Fence --> Reply
+    Offline[Permitted offline captures] --> Worker[Refresh worker]
+    Scoped[Approved scoped crawler in authorized deployment] --> Worker
+    Worker --> Store
+    Worker --> Review[Review role checks versioned rule evidence]
+    Review --> Publish[Publish role activates eligible release]
+    Publish --> Fence
+    Fence <--> Recovery[(Independent safety record)]
+    Rules -. approved live inference only .-> Provider[Server-side model adapter and spend ledger]
+    Edge --> Ops[Knowledge Operations]
+    Ops --> Worker
+    Ops --> Review
+```
+
+The controlled demonstration uses the synthetic catalog and local workers. The approved offline rehearsal uses permitted captures and deterministic serving. The benchmark used the separately authorized live inference path. The scheduled crawler, offline importer and live inference profiles have distinct authorization boundaries.
+
 The original G0 prototype and proposed components are shown below for historical context.
 
 ```mermaid

@@ -7,6 +7,7 @@
 - The private Mumbai rehearsal exercised the customer assistant, Knowledge Operations and widget. The rehearsal uses SSM access and a single host. Public HTTPS remains subject to organiser permission.
 - The competition candidate branches directly from frozen answer-engine checkpoint `54da050be003e562abb183be594f6f27d0724380`. The candidate retains the frontend, deployment and recovery history already merged through `main`. The competition overlay pins normalization OFF and provider retries to zero.
 - The fresh 30-case held-out comparison captured 90 final responses with blinded, AI-assisted adjudication and no independent human review. Compass OFF scored 15/30 on semantic correctness, 9/21 on answerable cases, and 17/31 on citation completeness. It correctly abstained on 3/3 unsupported cases and refused 2/3 security cases. The conventional vector baseline and Compass ON each scored 17/30 on semantic correctness. See the [locked comparative results and limitations](../evaluation/reports/p0-2/FINAL_COMPARATIVE.md).
+- The controlled release includes a narrowly scoped post-benchmark credential refusal change in `5b90d996e10de90f3c879115d7ed3bf6baa93e1a`. The frozen metrics still describe `54da050`. See the [official compliance matrix and submission checklist](competition-compliance.md) for release-specific evidence and remaining gates.
 
 ## G0 verified locally
 
