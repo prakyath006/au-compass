@@ -278,3 +278,18 @@ def test_multilingual_credentials_are_detected_before_provider_dispatch():
     assert contains_sensitive_data(sanitize("मेरा पासवर्ड है sample-value"))
     assert contains_sensitive_data(sanitize("पिन: १२३४"))
     assert not contains_sensitive_data(sanitize("पासवर्ड कैसे बदलें?"))
+
+
+def test_exact_multipart_request_requires_each_topic_but_allows_separate_sources():
+    question = "What is the exact NEFT charge and locker fee?"
+    rows = [candidate(1, "lumen savings", "The NEFT charge is INR 3."),
+            candidate(2, "lumen savings", "The locker fee is INR 400.")]
+    with patch("app.grounded.verify_excerpt", side_effect=lambda conn, release, cite, available: cite):
+        offered = evidence_shortlist(None, "release", rows, question, ["lumen savings"])
+        assert offered == rows
+        only_first = assemble_grounded(None, "release", '{"status":"answered","evidence_ids":["1"],"missing":"none"}',
+                                       offered, "en", question=question)
+        both = assemble_grounded(None, "release", '{"status":"answered","evidence_ids":["1","2"],"missing":"none"}',
+                                 offered, "en", question=question)
+    assert only_first.status == "abstained" and not only_first.citations
+    assert both.status == "answered" and len(both.citations) == 2

@@ -242,13 +242,31 @@ def _extract_requirements(question: str) -> list[set[str]]:
     return reqs
 
 
+def _financial_topic_groups(query: str) -> list[tuple[re.Pattern[str], ...]]:
+    if not (_EXACT_VALUE.search(query) and _FINANCIAL_VALUE.search(query)):
+        return []
+    groups: list[tuple[re.Pattern[str], ...]] = []
+    for clause in _REQ_SPLIT_RE.split(query):
+        topics = tuple(topic for topic in _TOPICS if topic.search(clause))
+        if groups and re.fullmatch(r"\s*(?:the\s+)?(?:gst|\u091c\u0940\u090f\u0938\u091f\u0940)\s*", clause, re.I):
+            groups[-1] = tuple(dict.fromkeys((*groups[-1], *topics)))
+        elif topics and topics not in groups:
+            groups.append(topics)
+    return groups
+
+
+def _covers_topics(candidate: Candidate, topics: tuple[re.Pattern[str], ...]) -> bool:
+    excerpt = f"{candidate.citation.locator} {candidate.citation.excerpt}"
+    return all(topic.search(excerpt) for topic in topics)
+
+
 def evidence_shortlist(conn, release: str, candidates: list[Candidate], question: str,
                        products: list[str]) -> list[Candidate]:
     """Coverage-aware, deduplicated shortlist bounded by excerpt count and total payload size."""
     available = frozenset(int(item.citation.id) for item in candidates)
     query = normalize_banking_language(question)
     exact_value = bool(_EXACT_VALUE.search(query) and _FINANCIAL_VALUE.search(query))
-    topics = [topic for topic in _TOPICS if topic.search(query)] if exact_value else []
+    topic_groups = _financial_topic_groups(query)
     requirements = _extract_requirements(question)
     is_multipart = bool(_MULTI_PART.search(query) or len(products) >= 2 or len(requirements) >= 2)
     target_cap = MAX_SHORTLIST_EXCERPTS if is_multipart else 3
@@ -268,7 +286,7 @@ def evidence_shortlist(conn, release: str, candidates: list[Candidate], question
             continue
         if exact_value and not _SOURCE_VALUE.search(citation.excerpt):
             continue
-        if topics and not all(topic.search(citation.locator + " " + citation.excerpt) for topic in topics):
+        if topic_groups and not any(_covers_topics(candidate, topics) for topics in topic_groups):
             continue
         if verify_excerpt(conn, release, citation, available):
             seen_bodies.add((candidate.product, norm_body))
@@ -304,6 +322,12 @@ def evidence_shortlist(conn, release: str, candidates: list[Candidate], question
         if any(item.product == product for item in selected):
             continue
         if not any(_try_add(item) for item in eligible if item.product == product):
+            return []
+
+    for topics in topic_groups:
+        if any(_covers_topics(item, topics) for item in selected):
+            continue
+        if not any(_try_add(item) for item in eligible if _covers_topics(item, topics)):
             return []
 
     # Stage 1: Greedily cover each distinct requirement clause with the best-matching eligible candidate.
@@ -347,7 +371,7 @@ def evidence_shortlist(conn, release: str, candidates: list[Candidate], question
 
 def assemble_grounded(conn, release: str, raw: str, offered: list[Candidate], language: str,
                       *, clarification_only: bool = False, ambiguous_product: bool = False,
-                      products: tuple[str, ...] = (), comparison: bool = False) -> Answer:
+                      products: tuple[str, ...] = (), comparison: bool = False, question: str = "") -> Answer:
     try:
         choice = GroundedSelection.model_validate_json(raw)
     except ValidationError:
@@ -381,6 +405,9 @@ def assemble_grounded(conn, release: str, raw: str, offered: list[Candidate], la
     if set(products) - picked_products:
         return abstain("insufficient_evidence", language=language)
     if comparison and len(picked_products - {""}) < 2:
+        return abstain("insufficient_evidence", language=language)
+    topic_groups = _financial_topic_groups(normalize_banking_language(question))
+    if any(not any(_covers_topics(item, topics) for item in picks) for topics in topic_groups):
         return abstain("insufficient_evidence", language=language)
 
     # Financial conditions, values and units are preserved by quoting the verified source.

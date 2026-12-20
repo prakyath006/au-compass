@@ -996,6 +996,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                                            or uncertain_product_type(cleaned)),
                                     products=tuple(requested_scope),
                                     comparison=plan.intent == "comparison",
+                                    question=cleaned,
                                 )
                                 request.state.rendering_mode = solution.rendering_mode
                                 if solution.status == "answered" and not plan.products:
