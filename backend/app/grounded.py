@@ -228,6 +228,28 @@ def refusal_text(reason: str, language: str) -> str:
     return _REFUSALS[reason][_LANGUAGE[language]]
 
 
+class NormalizedQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    normalized_query: str = Field(min_length=1, max_length=400)
+
+
+def validate_normalized_query(raw_json: str, original_query: str) -> str | None:
+    """Validate optional P5 retrieval-only query normalization; reject unsafe or invented content."""
+    try:
+        parsed = NormalizedQuery.model_validate_json(raw_json)
+    except ValidationError:
+        return None
+    norm = " ".join(parsed.normalized_query.split())
+    if not norm or len(norm) > max(240, len(original_query) * 2):
+        return None
+    if contains_model_instructions(norm) or contains_sensitive_data(norm):
+        return None
+    # Normalization may never introduce numeric values absent from the user query.
+    if not _normalise_numbers(norm).issubset(_normalise_numbers(original_query)):
+        return None
+    return norm
+
+
 class RenderedClaim(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=1400)

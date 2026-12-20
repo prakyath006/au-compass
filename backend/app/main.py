@@ -47,6 +47,7 @@ from app.g2_query import (
 from app.gaps import classify_gap, issue_feedback_token, record_feedback
 from app.grounded import (
     GroundedSelection,
+    NormalizedQuery,
     assemble_grounded,
     evidence_shortlist,
     explicit_followup,
@@ -55,6 +56,7 @@ from app.grounded import (
     refusal_text,
     uncertain_product_type,
     unindexed_branded_product,
+    validate_normalized_query,
 )
 from app.knowledge import blocked_evidence, verify_excerpt
 from app.model_adapters import (
@@ -902,6 +904,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         context_scope = plan.products if plan.uses_session_context else prior_scope
                         if context_scope:
                             search_question = f"{' '.join(context_scope)} {cleaned}"
+                        # Optional P5 (disabled by default): bounded retrieval-only cross-lingual normalization.
+                        if settings.enable_query_normalization and plan.language != "en":
+                            norm_budget = deadline.budget_for(reserve_downstream=2.0, min_stage=0.8)
+                            if norm_budget is not None:
+                                try:
+                                    raw_norm = model.normalize_query(
+                                        cleaned, plan.language,
+                                        schema=NormalizedQuery.model_json_schema(),
+                                        timeout_override=norm_budget,
+                                    )
+                                    norm_q = validate_normalized_query(raw_norm, cleaned)
+                                    if norm_q:
+                                        search_question = f"{search_question} {norm_q}"
+                                except (ProviderUnavailable, ProviderTimeout):
+                                    pass
                         embed_budget = deadline.budget_for(reserve_downstream=1.0, min_stage=0.5)
                         embedding = None
                         if embed_budget is not None:
