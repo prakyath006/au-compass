@@ -1,154 +1,122 @@
 # AU Compass
 
-**An Evidence-Driven, Self-Updating Banking Knowledge Engine**
+**A verifiable banking knowledge assistant.** AUreka Hackathon · Theme 1, Knowledge Assistant · Team Prompt Pirates.
 
-*Compile. Verify. Evolve.*
+[Open the live demo](https://hold-examples-focus-harvard.trycloudflare.com) · [Open the embedded widget](https://hold-examples-focus-harvard.trycloudflare.com/?embed=1) · [View the widget loader](https://hold-examples-focus-harvard.trycloudflare.com/widget/v1.js) · [Browse the exact application release](https://github.com/prakyath006/au-compass/tree/1a23a3369544ab769f2e015557412e5d6aa4dba1)
 
-| | |
+Banking information is spread across product pages, FAQs, and schedules. The right answer can depend on branch category, product rules, or details the customer has yet to provide. AU Compass uses approved, versioned evidence to answer selected questions, show what supports the answer, and ask for details or abstain when the evidence is insufficient.
+
+The temporary competition demo covers selected questions about **AU Value Savings Account**, **AU Fixed Deposits**, and **AU LIT Credit Card**. Its serving configuration uses deterministic answers and approved evidence with paid inference disabled.
+
+## Try the demo
+
+- “What is the annual fee for AU LIT credit card?” Open the source panel to see the excerpt, source link, and check date.
+- “What is the minimum monthly balance for AU Value Savings Account?” Compare the urban and core branch conditions.
+- “Am I eligible for AU Value Savings Account? I am 25 years old, an Indian citizen, at a core branch. My monthly balance is INR 6000 and my fixed deposit is INR 0.” The assessment is indicative. AU Bank makes the account-opening decision.
+- “What are AU Bank’s cryptocurrency custody fees?” The demo abstains when it lacks approved evidence.
+
+| Customer landing page | Cited annual-fee answer |
 | --- | --- |
-| Hackathon | AUreka 2026 by AU Small Finance Bank |
-| Problem statement | PS-01 – AI Discovery Challenge |
-| Team | Prompt Pirates |
-| Team members | Prakyath Nandigam, Rahul Bind and Chandramuhilan M |
+| ![Public demo landing page with the scoped product starters](docs/screenshots/demo-landing.png) | ![Public demo conversation with the AU LIT annual-fee answer and Sources control](docs/screenshots/demo-chat.png) |
 
-## Overview
+Screenshots show the deployed customer interface. The versioned widget loader and a [local embedding example](frontend/integration/demo.html) are included in the repository. A deployment must allowlist the embedding origin for iframe use.
 
-AU Compass answers banking product questions from versioned evidence. The customer assistant asks for missing details, cites the source of supported claims, and abstains when applicable evidence is unavailable. The same application provides an embeddable widget and a role-protected Knowledge Operations dashboard.
+## How it works
 
-## Core innovations
-
-- **Compile** converts selected product facts and rules into structured, versioned records tied to source excerpts. Executable rules require human approval.
-- **Verify** checks material claims, numerical values, and applicability against approved evidence before presenting an answer.
-- **Evolve** detects source changes, withdraws affected critical facts, and stages updated knowledge releases for regression testing and approval.
-
-## Stack
-
-| Area | Technologies |
-| --- | --- |
-| Backend and workers | Python 3.11 or 3.12, FastAPI, Pydantic |
-| Storage and retrieval | PostgreSQL, native full-text search, pgvector |
-| Frontend | React and TypeScript |
-| Local development | Docker Compose and offline fixtures |
-| Model providers | OpenAI and Amazon Bedrock adapters with runtime authorisation and persistent spend controls |
-| Deployment | Docker Compose and Nginx, with a private single-host AWS Mumbai rehearsal |
-
-## Development status
-
-The public setup uses synthetic sources. The private AWS rehearsal verified a four-source offline AU Bank release with 175 evidence chunks and four reviewed executable rules. Approved evidence has a 24-hour capture freshness window. The bank release requires manual recapture and review. The [fresh three-arm held-out comparison](evaluation/reports/p0-2/FINAL_COMPARATIVE.md) used blinded, AI-assisted adjudication. The controlled competition demo selects normalization OFF. See the [implementation status](docs/implementation-status.md), [offline capture setup](data/README.md), and [development benchmark](evaluation/reports/live-product/OFFLINE_BANK_BENCHMARK.md).
-
-## Run locally
-
-Use Docker Compose, or use a local PostgreSQL server with Python 3.11 or 3.12, `uv`, and Node.js 22.12+ or 24 LTS. Copy `.env.example` to `.env` and replace the database password placeholder in both values with the same random URL-safe value. Set `COMPASS_DB_PORT=55433` in `.env` if a local service already uses `5432`. In that case, update the port in `COMPASS_DATABASE_URL` for host-mode commands.
-
-Run the full development stack from the repository root.
-
-```sh
-docker compose --profile app up --build
+```mermaid
+flowchart LR
+    Browser["Customer browser<br/>React + Vite or embedded widget"] --> Edge["Public HTTPS tunnel<br/>Nginx reverse proxy"]
+    Edge --> API["FastAPI<br/>Input safety and query planning"]
+    API --> Resolve["Approved-evidence retrieval<br/>and deterministic rules"]
+    Resolve --> Verify["Evidence verification<br/>Cite, clarify, or abstain"]
+    Resolve <--> Release[("PostgreSQL + pgvector<br/>Active knowledge release")]
+    Sources["Approved source captures"] --> Worker["Knowledge worker<br/>Extract, compile, and stage"]
+    Worker --> Review["Private Knowledge Operations<br/>Review, then authorize publication"]
+    Review --> Release
 ```
 
-Open `http://127.0.0.1:5173`. Try `What is the minimum balance for Bramble Savings?` and `What is the overdraft interest rate for Bramble Savings?`. The cited `example.invalid` URLs identify synthetic fixture documents.
+The demo uses a single AWS EC2 host in Mumbai. The public entry point serves the customer interface and permitted customer API routes. The database, worker, and administration are private.
 
-For host-mode development, use `docker compose up -d db` or point `COMPASS_DATABASE_URL` at a dedicated local PostgreSQL database. Start the backend from `backend/`.
+1. **Compile.** Capture approved sources, retain exact excerpts and document locators, and compile validated financial conditions into typed rule candidates. Savings eligibility and card fee checks can execute reviewed rules.
+2. **Verify.** Plan the query, look up applicable evidence within the active release, and check financial claims against the source and rule scope. Show citations or request missing details. Withhold requested information when evidence is inapplicable, stale, or unavailable.
+3. **Evolve.** Stage updated knowledge for review and atomically activate an eligible release after a separate publish action. Quarantine affected evidence when freshness or integrity checks fail. Rollback is gated on release eligibility.
+
+| Layer | Technology |
+| --- | --- |
+| Customer interface and widget | React, TypeScript, Vite, versioned iframe loader, browser Web Speech API |
+| API and knowledge processing | Python, FastAPI, Pydantic, Alembic, Docker Compose |
+| Data and retrieval | PostgreSQL full-text search, pgvector, versioned evidence and rules |
+| Competition deployment | Nginx, public HTTPS tunnel, private services on AWS EC2 Mumbai |
+
+Text supports English, Hindi, and Hinglish options. Voice offers English and Hindi in supporting browsers. It prefers on-device recognition and requests consent before browser-managed speech that may process audio externally. Users can edit the transcript before sending it. Physical microphone transcription remains independently unverified.
+
+## Run locally with synthetic data
+
+Install Docker with Compose v2. Clone this repository and copy [`.env.example`](.env.example) to `.env` (`Copy-Item .env.example .env` in PowerShell). Replace the database password placeholder in both settings with the same disposable URL-safe value. Keep `.env` out of Git.
 
 ```sh
+git clone https://github.com/prakyath006/au-compass.git
+cd au-compass
+cp .env.example .env
+# Edit the two database password placeholders before starting.
+docker compose --profile app up --build -d --wait
+```
+
+Open `http://127.0.0.1:5173` and ask “What is the minimum balance for Bramble Savings?” The local fixture uses fictional products and `example.invalid` citations. Stop it with `docker compose --profile app down`. See the [integration guide](docs/g4-integration.md) for the local release and widget setup and the [offline ingestion guide](data/README.md) for the reviewed knowledge workflow.
+
+| Setting | Safe local value or guidance |
+| --- | --- |
+| `POSTGRES_PASSWORD` | Generate a disposable URL-safe local password. |
+| `COMPASS_DATABASE_URL` | `postgresql+psycopg://compass:LOCAL_PASSWORD@127.0.0.1:5432/compass` for host-mode commands. Replace `LOCAL_PASSWORD`. Compose configures its internal connection separately. |
+| `COMPASS_RETRIEVAL_PROFILE` | `g0` for the default fixture setup. |
+| `COMPASS_PROVIDER_MODE` | `fixture` for local development. Provider credentials are unnecessary. |
+| `COMPASS_DB_PORT` | Optional host port override, such as `55433`. Match the port in the host-mode database URL. |
+
+### Tests
+
+Use a disposable fixture database. For host-side backend checks, install Python 3.12 and `uv`, load the local database URL into the shell if necessary, and run:
+
+```sh
+cd backend
 uv sync --locked --python 3.12
 uv run --locked alembic upgrade head
 uv run --locked python -m app.ingestion ../fixtures/synthetic
-uv run --locked uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000 --no-access-log
+uv run --locked pytest -q
 ```
 
-In a second terminal, start the UI from `frontend/`.
+With the application running, use Node.js 22.12+ or 24 LTS for the frontend checks:
 
 ```sh
+cd frontend
 npm ci
-npm run dev
+npm run build
+npx playwright install chromium
+npm test
 ```
 
-Use `curl` (`curl.exe` in Windows PowerShell) to check the backend.
+## Evaluation
 
-```sh
-curl http://127.0.0.1:8000/healthz
-curl http://127.0.0.1:8000/readyz
-```
+The original locked held-out comparison used checkpoint `ad308884e9309d9447f9bbde81a7e92a55c1742a`, with 30 cases per system and team-reviewed, AI-assisted scoring locked before unblinding.
 
-`/healthz` reports process liveness. `/readyz` checks whether the fixture database has an active release. In the G0 profile, selecting `live` returns HTTP 503 for readiness and queries. OpenAPI is available at `http://127.0.0.1:8000/docs`.
+| System | Semantic correctness | Supported-answer accuracy |
+| --- | ---: | ---: |
+| Conventional vector RAG | 23/30 | 15/20 |
+| Compass deterministic | 4/30 | 0/20 |
+| Compass live hybrid RAG | 4/30 | 0/20 |
 
-### Checks
+The comparison showed significant answer coverage and retrieval gaps, including unnecessary abstentions. These are the original benchmark results. The separately dated [normalization comparison](evaluation/reports/p0-2/FINAL_COMPARATIVE.md) used a different protocol and reports its own results.
 
-- After running migrations and ingestion on a dedicated test database, run `uv run --locked pytest -q` from `backend/`. The suite checks idempotent ingestion and exercises real PostgreSQL queries.
-- From `frontend/`, run `npm run build` for TypeScript and bundling checks. With both application servers running, run `npm test`. Use `npx playwright install chromium` for a local Playwright browser, or set `COMPASS_BROWSER_CHANNEL=msedge` to reuse an installed Microsoft Edge.
-- Stop the Compose stack with `docker compose --profile app down`.
+The final targeted demo regression recorded **26/26 deterministic unit checks** and **14/14 targeted public HTTPS checks**. The demo release uses **4 approved sources, 175 indexed evidence chunks, and 4 approved financial rules**. These checks cover selected demo flows only.
 
-See [requirements](docs/requirements.md), [architecture](docs/architecture.md), [decisions](docs/decisions.md), and [implementation status](docs/implementation-status.md).
+## Security, privacy, and scope
 
-## G1 local ingestion and retrieval
+- The customer API rejects sensitive input and constrains responses to approved evidence. The demo has no account access, transactions, or official AU Bank API integration.
+- Review and publication use separate roles. Public demo traffic reaches a restricted customer edge through HTTPS, with zero inbound AWS security group ports in the recorded competition deployment. Knowledge Operations is private.
+- AU Compass receives text rather than microphone audio in the browser-native voice flow. Browser-managed recognition may use the browser provider’s service after consent.
+- The limited approved release requires manual recapture and review. Broader authorized source intake, improved retrieval ranking, a permanent HTTPS endpoint, production speech if approved, and official AU API integration if authorized are future work. See the [threat model](docs/threat-model.md) and [architecture notes](docs/architecture.md).
 
-Point `COMPASS_DATABASE_URL` at a dedicated local PostgreSQL database with pgvector available. From `backend/`, run the migration and load the fictional sitemap corpus.
+## Licence and team
 
-```sh
-uv sync --locked --python 3.12
-uv run --locked alembic upgrade head
-uv run --locked python -m app.content ../fixtures/g1/manifest.json --fixtures ../fixtures/g1
-uv run --locked python -m app.retrieval_eval ../evaluation/datasets/g1/development.json
-```
+AU Compass team-owned source is available under [GNU AGPLv3 only](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for dependency licences. Local fixtures are synthetic. AU Bank marks and source content retain their respective ownership.
 
-Set `COMPASS_RETRIEVAL_PROFILE=g1-local` and `COMPASS_PROVIDER_MODE=fixture` before starting FastAPI to use this corpus. Try `What is the rural monthly balance for Cedar Current?` in the existing React client. Use `COMPASS_BROWSER_PROFILE=g1` to run its G1 Playwright scenario. The `g0` profile still uses the original fixture release and answer behavior.
-
-Approved-source crawling requires a separate manifest with confirmed scope and an approval reference, plus `COMPASS_ALLOW_LIVE_CRAWL=1`. The repository includes no approved live scope. Provider calls require `g1-approved`, `live`, `COMPASS_ALLOW_PROVIDER_CALLS=true`, an explicit `COMPASS_PROVIDER`, both model IDs and the embedding dimensions. Use `COMPASS_OPENAI_API_KEY` for OpenAI or the organiser-approved AWS credential chain and `COMPASS_AWS_REGION` for Bedrock. Bedrock embedding requests use the Titan Text Embeddings V2 request format. Once calls are authorised, run `python -m app.model_adapters --canary` to test one embedding and one evidence selection on inert text. Then run `python -m app.search` to populate the approved release's cache before enabling live queries. The separate `g1-approved` and `deterministic-only` configuration uses excerpts without model calls. See the [G1 report](evaluation/reports/g1/REPORT.md) for scope and evidence.
-
-## G2 local compiler and reasoning
-
-Use an isolated Compose project with pgvector and set `COMPASS_RETRIEVAL_PROFILE=g2-local` and `COMPASS_PROVIDER_MODE=fixture`. Run `docker compose --profile app up --build`. The initializer migrates the database, ingests the synthetic sources, and applies only approvals pinned in `fixtures/g2/reviews.json`. The approved fixtures and the local reviewer command operate on the active synthetic release.
-
-Try `Compare Juniper Savings and Maple Savings` or `Am I eligible for Juniper Savings for an urban branch and online application?`. The API also accepts an optional `intent` and an `assessment` object. The assessment can hold age, monthly balance, fixed deposit, existing-customer status, branch category, application channel, customer category, maximum minimum balance, and a requested benefit. Use decimal strings for money and JSON booleans for existing-customer status. Omitted inputs remain unknown. `execution_traces` is an additive response field for applicable assessments. Results describe the indexed fictional products and indicate published conditions only.
-
-Run `python -m app.compiler compile <candidate-file>` or `python -m app.compiler review <item-id> <approved|rejected|revoked> --reviewer <name> --rationale <reason>` from `backend/` with local database credentials. See the [G2 report](evaluation/reports/g2/REPORT.md) for verification and comparison commands.
-
-## G3 local knowledge operations
-
-In your ignored `.env`, set `COMPASS_PROVIDER_MODE=fixture`, `COMPASS_RETRIEVAL_PROFILE=g3-local`, and `COMPASS_ADMIN_TOKEN` to a locally generated random secret of at least 32 characters. Set `COMPASS_WIDGET_HOSTS=http://127.0.0.1:55179` to permit the integration demo host. Start Compose with both profiles.
-
-```sh
-docker compose --profile app --profile evolve up --build -d --wait
-```
-
-Use a disposable Compose project and free ports for a clean rehearsal. The worker uses the synthetic URL inventory, records refresh attempts and schedules a run at startup and when the latest job reaches 24 hours. Open `http://127.0.0.1:5173/?admin=1` to enter the local administrator token, inspect changes, review exact candidate rules and activate an eligible release. The token stays in browser memory. This local shared credential gives one operations role. A deployed instance needs operator identity, scoped roles, TLS and managed secrets.
-
-From the repository root, make the same secret available as the `COMPASS_ADMIN_TOKEN` environment variable and run `python evaluation/g3_demo.py --base http://127.0.0.1:8000` against a newly seeded database. The `--keep-updated` option pauses before the removal case for browser capture. Run again with `--removal-only` afterwards. The demonstration deliberately quarantines fixture versions as it progresses.
-
-### Widget integration
-
-Serve `frontend/integration` on a separate allowlisted origin with `python -m http.server 55179 --bind 127.0.0.1 --directory frontend/integration`. The example page references the verification frontend on port `55176`. Set the two script origins to `http://127.0.0.1:5173` when using the default Compose ports.
-
-```html
-<script defer src="http://127.0.0.1:5173/widget/v1.js"
-        data-app="http://127.0.0.1:5173/"
-        data-label="Open AU Compass"></script>
-```
-
-The iframe calls `/api/v1` through its own origin by default. For local testing with a separate backend, add `data-api` with the API origin, allow that exact origin in `VITE_COMPASS_WIDGET_API_ORIGINS`, and allow the widget frontend origin in backend CORS. Backend CORS currently accepts explicit loopback origins. In deployed settings, apply `Content-Security-Policy: frame-ancestors` on the widget frontend for the same exact host origins as `COMPASS_WIDGET_HOSTS`. The host CSP should allow the frontend origin in `script-src` and `frame-src`. Delegate microphone access to the frontend origin only when voice is enabled and the browser requires delegation. The widget requires no provider keys or customer login. Admin operations use a separate bearer token. The interface shows network errors, abstentions, and the unavailable transcription state. The host page and iframe communicate through the embed configuration only. Review the [G3 execution report](evaluation/reports/g3/REPORT.md).
-
-## G4 release rehearsal
-
-Use an ignored environment file with `COMPASS_RETRIEVAL_PROFILE=g4-local`, `COMPASS_PROVIDER_MODE=fixture` and a disposable `POSTGRES_PASSWORD`. Add `COMPASS_ADMIN_ROLE_TOKENS` as a JSON mapping only if using the local operations console. Each enabled role needs a unique random value of at least 32 characters.
-
-```sh
-docker compose --env-file .env -f compose.yaml -f deployment/compose.release.yaml --profile app --profile evolve up --build -d --wait
-```
-
-The release frontend serves the production bundle at `http://127.0.0.1:5173`. Use `/readyz` to check service readiness. Use a new Compose project or alternate frontend port when the development stack is running. The [integration runbook](docs/g4-integration.md), [AWS deployment plan](deployment/aws/README.md), and [G4 report](evaluation/reports/g4/REPORT.md) cover approved scope, providers and evidence.
-
-G4B uses OpenAI for live integration when organiser access is available. Follow the [live integration runbook](LIVE_INTEGRATION_RUNBOOK.md) for scope confirmation, model checks, review and benchmarking.
-
-## Licensing
-
-The team-owned AU Compass source is licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`). The team confirmed the publication rights for this release. The complete AUreka-specific intellectual property terms could not be independently verified.
-
-PyMuPDF is available under AGPLv3 or a commercial Artifex licence. Psycopg and its binary package use LGPLv3. See the [third-party dependency notices](THIRD_PARTY_NOTICES.md) for upstream terms and distribution obligations. The tracked fixtures and rehearsal cases use synthetic banking content. Organiser materials, banking trademarks, and restricted data require separate permission for reuse.
-
-## Collaborating
-
-- Update your local `main` from `origin` before creating a short-lived `feature/...` branch.
-- Keep commits focused and open a pull request into `main` for teammate review.
-- Run the checks relevant to your change before merging. Keep credentials and the local `references/` directory out of Git.
-- Follow [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
+**Prompt Pirates** · Rahul Bind · Chandramuhilan M · Prakyath Nandigam
