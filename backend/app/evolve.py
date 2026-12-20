@@ -89,6 +89,11 @@ def enqueue(engine, scenario, trigger="manual", *, actor="local-admin", corpus="
 _SOURCES = "SELECT s.canonical_url AS url,v.id,v.content_hash,v.effective_date,v.snapshot FROM source_versions v JOIN sources s ON s.id=v.source_id"
 
 
+def offline_content(snapshot):
+    return snapshot | {"sections": [{key: value for key, value in section.items() if key != "links"}
+                                    for section in snapshot["sections"]]}
+
+
 def change_impact(conn, active, ingestion):
     previous = {
         row["url"]: row
@@ -131,20 +136,24 @@ def change_impact(conn, active, ingestion):
             continue
         if not new and not (ingestion["release"] or attempts.get(url) == "HTTP 410 confirmed removal"):
             continue
+        equivalent = old_normal == new_normal
+        if old and new and ingestion.get("inventory_mode") == "offline_csv":
+            equivalent = (old["effective_date"] == new["effective_date"]
+                          and offline_content(old["snapshot"]) == offline_content(new["snapshot"]))
         classification = (
             "removed"
             if not new
             else "added"
             if not old
             else "formatting"
-            if old_normal == new_normal
+            if equivalent
             else "material"
         )
         fields = []
         if old and new:
             fields = [
                 key
-                for key in ("title", "product", "context", "category", "authority", "sections")
+                for key in ("title", "product", "context", "category", "authority", "sections", "omitted_sections")
                 if old["snapshot"].get(key) != new["snapshot"].get(key)
             ]
             if old["effective_date"] != new["effective_date"]:
@@ -419,11 +428,79 @@ def quarantine_overlap(conn, release):
     )
 
 
-def stage(conn, base, candidate, scenario):
+def reuse_offline_evidence(conn, base, candidate, reusable_versions):
+    """Reuse exact embedding inputs and review decisions whose supporting evidence is unchanged."""
+    params = {"base": base, "new": candidate, "reusable": reusable_versions}
+    pairs = list(conn.execute(text("""
+        SELECT old.id AS old_id, new.id AS new_id,
+          (SELECT jsonb_agg(s - 'links' ORDER BY n) FROM jsonb_array_elements(old.snapshot->'sections')
+            WITH ORDINALITY AS sections(s,n)) =
+          (SELECT jsonb_agg(s - 'links' ORDER BY n) FROM jsonb_array_elements(new.snapshot->'sections')
+            WITH ORDINALITY AS sections(s,n)) AS same_content
+        FROM release_members a JOIN source_versions old ON old.id=a.source_version_id
+        JOIN source_versions new ON new.source_id=old.source_id AND new.id<>old.id
+        JOIN serving_release_members b ON b.source_version_id=new.id AND b.release_id=:new
+        WHERE a.release_id=:base AND old.id=ANY(CAST(:reusable AS bigint[]))
+          AND old.parser_version=new.parser_version AND old.snapshot - 'sections'=new.snapshot - 'sections'
+          AND old.effective_date IS NOT DISTINCT FROM new.effective_date
+    """), params).mappings())
+    inherited, vectors = [], 0
+    for pair in pairs:
+        values = params | dict(pair)
+        vectors += conn.execute(text("""
+            INSERT INTO chunk_embeddings(chunk_id,model,dimensions,test_only,embedding)
+            SELECT new.id,v.model,v.dimensions,false,v.embedding
+            FROM chunks old JOIN chunk_embeddings v ON v.chunk_id=old.id AND NOT v.test_only
+            JOIN chunks new ON new.source_version_id=:new_id AND new.locator=old.locator AND new.body=old.body
+                AND new.product=old.product AND new.language=old.language AND new.attribute=old.attribute
+            WHERE old.source_version_id=:old_id ON CONFLICT DO NOTHING
+        """), values).rowcount
+        if not pair["same_content"]:
+            continue
+        inherited.extend(conn.execute(text("""
+            SELECT i.id,i.payload,i.approval
+            FROM knowledge_items i JOIN evidence e ON e.id=i.evidence_id JOIN chunks c ON c.id=e.chunk_id
+            JOIN source_versions old ON old.id=c.source_version_id JOIN source_versions new ON new.id=:new_id
+            WHERE i.release_id=:base AND c.source_version_id=:old_id AND i.approval<>'pending'
+              AND NOT EXISTS (SELECT 1 FROM source_quarantine q WHERE q.version_id=old.id)
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(old.snapshot->'sections') a,
+                                        jsonb_array_elements(new.snapshot->'sections') b
+                          WHERE a->>'locator'=c.locator AND a=b)
+              AND EXISTS (SELECT 1 FROM knowledge_reviews r WHERE r.release_id=i.release_id
+                          AND r.item_id=i.id AND r.decision=i.approval)
+              AND (i.approval<>'approved' OR i.validation='valid')
+        """), values).mappings())
+    return inherited, vectors
+
+
+def inherit_offline_reviews(conn, base, candidate, inherited, compiled):
+    reused = 0
+    for prior, result in zip(inherited, compiled[:len(inherited)], strict=True):
+        if not result["id"] or (prior["approval"] == "approved" and result["status"] != "valid"):
+            continue
+        params = {"base": base, "new": candidate, "old_id": prior["id"], "new_id": result["id"],
+                  "decision": prior["approval"]}
+        changed = conn.execute(text("""
+            UPDATE knowledge_items n SET approval=:decision FROM knowledge_items i
+            WHERE n.release_id=:new AND n.id=:new_id AND n.approval='pending'
+              AND i.release_id=:base AND i.id=:old_id AND i.approval=:decision AND i.payload=n.payload
+        """), params).rowcount
+        if changed:
+            conn.execute(text("""
+                INSERT INTO knowledge_reviews(release_id,item_id,decision,reviewer,rationale,reviewed_at)
+                SELECT :new,:new_id,decision,reviewer,rationale,reviewed_at FROM knowledge_reviews
+                WHERE release_id=:base AND item_id=:old_id
+            """), params)
+            result["approval"] = prior["approval"]
+            reused += 1
+    return reused
+
+
+def stage(conn, base, candidate, scenario, *, offline=False, reusable_versions=()):
     if conn.execute(
         text("SELECT 1 FROM release_lifecycle WHERE release_id=:r"), {"r": candidate}
     ).scalar_one_or_none():
-        return []
+        return structured_changes(conn, base, candidate)
     conn.execute(
         text(
             "INSERT INTO release_lifecycle(release_id,parent_id,state,scenario) VALUES (:r,:base,'candidate',:s)"
@@ -434,9 +511,11 @@ def stage(conn, base, candidate, scenario):
         text("UPDATE release_lifecycle SET state='validating' WHERE release_id=:r"), {"r": candidate}
     )
     copy_unchanged(conn, base, candidate)
+    inherited, vectors = (reuse_offline_evidence(conn, base, candidate, reusable_versions)
+                          if offline and base else ([], 0))
     if scenario == "inventory":
         rows = conn.execute(text(_EVIDENCE), {"release": candidate, "staged": True}).mappings()
-        candidates, missing = [], []
+        candidates, missing = [Candidate.model_validate(item["payload"]) for item in inherited], []
         for row in rows:
             if not exact_provenance(row):
                 missing.append(row["locator"])
@@ -459,6 +538,10 @@ def stage(conn, base, candidate, scenario):
             }
         ]
     )
+    if offline:
+        reused = inherit_offline_reviews(conn, base, candidate, inherited, compiled)
+        checks.append({"name": "equivalent offline evidence reuse", "passed": True,
+                       "details": {"reviewed_items": reused, "verified_vectors": vectors}})
     checks.append(
         {
             "name": "candidate cannot revive quarantined knowledge",
@@ -468,7 +551,9 @@ def stage(conn, base, candidate, scenario):
     eligible_to_review = all(check["passed"] for check in checks)
     if scenario == "inventory":
         checks.append(structured_coverage(conn, candidate, base))
-    ids = [row["id"] for row in compiled if row["status"] == "valid" and row["approval"] == "pending"]
+    inherited_ids = {row["id"] for row in compiled[:len(inherited)] if row["approval"] != "pending"}
+    ids = sorted({row["id"] for row in compiled if row["status"] == "valid" and row["approval"] == "pending"}
+                 - inherited_ids)
     conn.execute(
         text("""
         UPDATE release_lifecycle SET state=:state,checks=CAST(:checks AS jsonb),required_reviews=CAST(:ids AS text[])
@@ -488,7 +573,8 @@ def structured_changes(conn, base, candidate):
     definitions = {}
     for label, release in (("before", base), ("after", candidate)):
         definitions[label] = {
-            (row.product, row.kind, row.locator): row.definition
+            (row.product, row.kind, row.locator, json.dumps(row.definition.get("scope"), sort_keys=True),
+             json.dumps(row.definition.get("rate_window"), sort_keys=True)): row.definition
             for row in conn.execute(
                 text("""
                 SELECT product,kind,payload->>'locator' AS locator,payload->'definition' AS definition
@@ -573,6 +659,13 @@ def work_once(engine, supply: Callable[[str], Crawler | SnapshotInventory], corp
             with worker.begin():
                 worker.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SAFETY_LOCK})
                 active = corpus_release(worker, corpus)
+                offline = isinstance(crawler, CsvSnapshotInventory)
+                reusable_versions = []
+                if offline and active and candidate and candidate != active:
+                    reusable_versions = worker.execute(text("""
+                        SELECT m.source_version_id FROM release_members m WHERE m.release_id=:r
+                        AND NOT EXISTS (SELECT 1 FROM source_quarantine q WHERE q.version_id=m.source_version_id)
+                    """), {"r": active}).scalars().all()
                 if store:
                     apply_invalidations(worker, pending.invalidations)
                 if not active and job.scenario != "inventory":
@@ -614,7 +707,9 @@ def work_once(engine, supply: Callable[[str], Crawler | SnapshotInventory], corp
             with worker.begin():
                 worker.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SAFETY_LOCK})
                 if candidate:
-                    impact["structured_changes"] = stage(worker, active, candidate, job.scenario)
+                    impact["structured_changes"] = stage(
+                        worker, active, candidate, job.scenario, offline=offline, reusable_versions=reusable_versions
+                    )
                     impact["affected_comparison_products"] = sorted(
                         {item["product"] for item in impact["affected"]}
                     )
@@ -828,6 +923,8 @@ def main():
     if (args.chromium or args.snapshots) and (not args.manifest or not args.once):
         parser.error("Chromium and snapshot intake require an approved manifest and --once")
     settings = Settings()
+    if settings.offline_inference_release:
+        parser.error("The snapshot inference preview cannot run the ingestion worker")
     if settings.offline_data_dir is not None and (not args.manifest or args.chromium or args.snapshots or args.fixtures):
         parser.error("Offline operation requires the approved --manifest and uses COMPASS_OFFLINE_DATA_DIR")
     if args.manifest:

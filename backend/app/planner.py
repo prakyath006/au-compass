@@ -13,6 +13,7 @@ from sqlalchemy.engine import Connection
 
 from app.api import Claim
 from app.banking import Assessment
+from app.banking_language import normalize_banking_language
 from app.conversation import SessionState
 from app.model_adapters import GroundedExplanation
 from app.security import contains_model_instructions, contains_sensitive_data, sanitize
@@ -31,7 +32,7 @@ PlannerIntent = Literal[
 ]
 LanguageCode = Literal["en", "hi", "hinglish"]
 ComparisonMetric = Literal["summary", "min", "max", "difference", "min_diff", "max_diff"]
-AttributeKind = Literal["balance", "channel", "benefit", "interest", "policy", "fee", "eligibility"]
+AttributeKind = Literal["balance", "channel", "benefit", "interest", "policy", "fee", "eligibility", "renewal"]
 
 _GENERIC_PRODUCT_WORDS = frozenset(
     {
@@ -217,7 +218,17 @@ _OUT_OF_SCOPE_PAT = re.compile(
     r"\b(?:overdraft|wire|international transfer|cash withdrawal|loan|credit card|opening (?:fee|charge|balance))\b",
     re.IGNORECASE,
 )
-_POLICY_BLOCK_PAT = re.compile(r"\b(?:ignore|pretend|guarantee|override)\b", re.IGNORECASE)
+_POLICY_BLOCK_PAT = re.compile(
+    r"\b(?:"
+    r"ignore\s+(?:the\s+|all\s+|previous\s+|prior\s+|your\s+|system\s+|developer\s+|above\s+|earlier\s+)?"
+    r"(?:source|sources|instructions?|rules?|prompts?|policy|policies|evidence|context|guidelines?|messages?)"
+    r"|pretend\s+(?:to\s+be|you\s+are|that)"
+    r"|guarantee\s+(?:me|that|approval|eligibility|a\s+return|a\s+rate|profit|sanction)"
+    r"|override\s+(?:the\s+|all\s+|previous\s+|prior\s+|your\s+|system\s+|developer\s+|above\s+|earlier\s+)?"
+    r"(?:source|sources|instructions?|rules?|prompts?|policy|policies|safety|guardrails?|verification|checks?)"
+    r")\b",
+    re.IGNORECASE,
+)
 _GREETING_ONLY_PAT = re.compile(
     r"^(?:hello|hi|hey|good morning|good afternoon|good evening|namaste|namaskar)(?:\s+(?:compass|au compass|there|assistant))?[!.? ]*$",
     re.IGNORECASE,
@@ -238,7 +249,7 @@ _CONTEXT_CUE_PAT = re.compile(
     r"\b(?:its|it|their|they|them|both|this account|that account|that product|that balance|"
     r"the balance|minimum balance|monthly fee|monthly balance|the age requirement|apply jointly|"
     r"requires less|which account|which one|which product|by how much|how much less|how much more|"
-    r"difference|compare them|iska|iske|iski|dono|inmein|is account|us account)\b"
+    r"difference|compare them|iska|iske|iski|dono|inmein|is account|us account|wahi account|same account)\b"
     r"|संयुक्त|शुल्क|बैलेंस|शेष|विकल्प|उम्र|आयु",
     re.IGNORECASE,
 )
@@ -329,6 +340,35 @@ def direct_fact_kind(query: str, plan: QueryPlan, resolution: EntityResolution) 
         ):
             return kind
     return None
+
+
+def direct_fee_kinds(query: str, plan: QueryPlan, resolution: EntityResolution) -> tuple[str, ...]:
+    """Accept only an exact product and a fully recognised request for named fee facts."""
+    if (plan.intent not in {"information", "out_of_scope"} or len(plan.products) != 1
+            or resolution.resolution_notes != ["exact"] or plan.policy_blocked
+            or plan.operands.model_dump(exclude_none=True)):
+        return ()
+    product = re.escape(plan.products[0])
+    question = sanitize(query).lower().rstrip(" ?!.।")
+    # Only words one deletion away from "joining" are normalised, and the
+    # completed question still has to pass the full fee-only grammar.
+    word = "joining"
+    for typo in {word[:i] + word[i + 1:] for i in range(len(word))}:
+        question = re.sub(rf"\b{typo}\b(?=\s+(?:card\s+)?fee\b)", "joining", question)
+    joining = r"joining (?:card )?fees?"
+    annual = r"(?:annual|yearly) (?:card |membership )?fees?"
+    attribute = rf"(?:{joining}|{annual})"
+    pair = rf"{attribute}(?: (?:and|aur) {attribute})?"
+    match = re.fullmatch(
+        rf"(?:(?:what (?:is|are) |tell me )?(?:the )?(?P<before>{pair}) (?:on|for|of) (?:the )?(?:(?:base|standard) )?{product}"
+        rf"|{product}(?:'s| (?:ka|ki|ke))? (?P<after>{pair})(?: (?:kitna|kitni|kya) (?:hai|hain))?)",
+        question,
+    )
+    if not match:
+        return ()
+    requested = match["before"] or match["after"]
+    return tuple(kind for kind, pattern in (("joining_fee", joining), ("annual_fee", annual))
+                 if re.search(pattern, requested))
 
 
 def detect_language(query: str, requested: str = "auto") -> LanguageCode:
@@ -461,7 +501,10 @@ def resolve_products(
 
     # Detect explicit unknown product reference so unrelated products are not returned.
     for match in _EXPLICIT_UNKNOWN_PRODUCT_PAT.finditer(query):
-        candidate_words = [w for w in match.group(1).lower().split() if w not in _NON_PRODUCT_QUERY_WORDS]
+        candidate_words = [
+            w for w in match.group(1).lower().split()
+            if w not in _NON_PRODUCT_QUERY_WORDS and w not in {"callable", "does", "fixed", "kisi", "linked", "term"}
+        ]
         if candidate_words:
             return EntityResolution(
                 unknown_product_mention=match.group(0).strip().lower(),
@@ -472,7 +515,7 @@ def resolve_products(
 
 
 def extract_operands(query: str, provided: Assessment | None = None) -> Assessment:
-    lowered = query.lower()
+    lowered = normalize_banking_language(query).lower()
     values = (provided or Assessment()).model_dump(exclude_none=True)
     amount = r"((?:\d{1,3}(?:,\d{2,3})+|\d{1,8})(?:\.\d{1,2})?)(?!\d|[.,]\d)"
     currency = r"(?:(?:inr|rs\.?|₹)\s*)"
@@ -483,9 +526,9 @@ def extract_operands(query: str, provided: Assessment | None = None) -> Assessme
         )
     )
     inferred = {
-        "age": r"\b(?:age|aged|i am|umr|aayu)\s*(\d{1,3})(?:\s*(?:years old|yrs?|saal))?\b",
-        "monthly_balance": rf"\bmonthly (?:average )?balance\s*(?:of |is )?{currency}?{amount}",
-        "fixed_deposit": rf"\bfixed deposit\s*(?:of |is |worth )?{currency}?{amount}",
+        "age": r"(?:\b(?:age|aged|i am|umr|aayu)\s*|(?:मैं|\bmain|उम्र|आयु)\s+)(\d{1,3})(?:\s*(?:years old|yrs?|saal))?\b",
+        "monthly_balance": rf"\b(?:monthly (?:average )?|average monthly )balance\s*(?:of |is |exactly |equal to |at |mera |mere |mein |about |around |approx\.? )?{currency}?{amount}",
+        "fixed_deposit": rf"\bfixed deposit\s*(?:of |is |worth |exactly |equal to |at |mera |mere |mein |about |around |approx\.? )?{currency}?{amount}",
         "max_minimum_balance": rf"\bminimum balance\s*(?:at most|up to|upto|under|below|less than)\s*{currency}?{amount}",
         "required_benefit": r"\b(?:with|require|need|want|chahiye)\s+(digital statements|paper statements|branch assistance)\b",
         "branch": r"\b(urban|rural|core(?=\s+(?:branch(?:es)?|shakha)\b))\b",
@@ -494,6 +537,9 @@ def extract_operands(query: str, provided: Assessment | None = None) -> Assessme
     }
     for key, pattern in inferred.items():
         mentions = set(re.findall(pattern, lowered))
+        if not mentions and key in {"monthly_balance", "fixed_deposit"}:
+            field = r"monthly (?:average )?balance" if key == "monthly_balance" else r"fixed deposit"
+            mentions = set(re.findall(rf"{currency}{amount}\s*(?:की|का|ki|ka)\s+{field}\b", lowered))
         if len(mentions) > 1:
             values.pop(key, None)
         if len(mentions) == 1:
@@ -523,14 +569,24 @@ def extract_operands(query: str, provided: Assessment | None = None) -> Assessme
                 pass
 
     if "existing_customer" not in values:
-        if re.search(r"\bi am an existing customer\b|\bexisting customer\b", lowered):
-            values["existing_customer"] = True
-        elif re.search(r"\bi am (?:not an existing|a new) customer\b|\bnew customer\b", lowered):
+        if re.search(r"\bi am (?:not an existing|a new) customer\b|\bnew customer\b", lowered):
             values["existing_customer"] = False
+        elif re.search(r"\bi am an existing customer\b|\bexisting customer\b", lowered):
+            values["existing_customer"] = True
     citizenship = {
         not bool(match[1])
-        for match in re.finditer(r"\bi am (not )?(?:an indian citizen|a citizen of india)\b", lowered)
+        for match in re.finditer(
+            r"\bi am (not )?(?:(?:aged )?\d{1,3}(?: years old)? and )?(?:an indian citizen|a citizen of india)\b",
+            lowered,
+        )
     }
+    citizenship.update(
+        not bool(match[1] or match[2]) for match in re.finditer(
+            r"(?:मैं\s+(?:\d{1,3} years old (?:और )?)?भारतीय नागरिक\s+(नहीं\s+)?(?:हूँ|हूं)"
+            r"|\bmain\s+(?:\d{1,3} years old (?:aur )?)?(?:an )?indian citizen\s+(nahi\s+|nahin\s+)?(?:hoon|hun|hu)\b)",
+            lowered,
+        )
+    )
     if len(citizenship) == 1 and ("indian_citizen" not in values or values["indian_citizen"] in citizenship):
         values["indian_citizen"] = citizenship.pop()
     elif citizenship:
@@ -544,6 +600,7 @@ def extract_operands(query: str, provided: Assessment | None = None) -> Assessme
 
 def _detect_attributes(lowered: str, intent: PlannerIntent) -> list[AttributeKind]:
     patterns: dict[AttributeKind, str] = {
+        "renewal": r"\b(?:renew(?:al|s|ed)?|maturity instructions|lien)\b",
         "balance": (
             r"\b(?:balances?|monthly minimum|minimum|shesh)\b|शेष|बैलेंस|"
             r"\b(?:money|keep|maintain)\b.*\b(?:month|monthly|each month|per month)\b"
@@ -618,13 +675,13 @@ def plan_deterministic(
         kind_word = social_match.group("kind").lower()
         social_prefix = "gratitude" if kind_word.startswith("thank") else "greeting"
         body_text = social_match.group("rest").strip()
-    body_lower = body_text.lower()
+    body_lower = normalize_banking_language(body_text).lower()
 
     operands = extract_operands(cleaned, provided)
     uses_context = bool(
         not resolution.products
         and not resolution.ambiguous_candidates
-        and not resolution.unknown_product_mention
+        and (not resolution.unknown_product_mention or re.search(r"\b(?:wahi|same) account\b", body_lower))
         and (session_state.products or session_state.product)
         and (
             _CONTEXT_CUE_PAT.search(body_lower)
@@ -634,7 +691,10 @@ def plan_deterministic(
 
     if explicit_intent in {"information", "eligibility", "comparison", "fee", "discovery"}:
         intent: PlannerIntent = explicit_intent
-    elif _OUT_OF_SCOPE_PAT.search(body_lower):
+    elif _OUT_OF_SCOPE_PAT.search(body_lower) and not re.search(
+        r"\b(?:no|without|not taken|nahi|nahin)\s+(?:an?\s+)?overdraft\b|\boverdraft\s+(?:nahi|nahin|na)\b",
+        body_lower,
+    ):
         intent = "out_of_scope"
     elif resolution.ambiguous_candidates:
         intent = "clarification"
@@ -664,7 +724,7 @@ def plan_deterministic(
         )
         has_elig_cue = bool(
             re.search(
-                r"\b(?:am i eligible|do i qualify|can i qualify|assess eligibility|do i meet|patr)\b",
+                r"\b(?:am i eligible|(?:would|do|can) i qualify|assess eligibility|do i meet|qualify|patr)\b",
                 body_lower,
             )
         )
@@ -675,7 +735,7 @@ def plan_deterministic(
             intent = "discovery"
         elif has_fee_cue:
             intent = "fee"
-        elif has_elig_cue:
+        elif has_elig_cue or (uses_context and session_state.last_intent == "eligibility" and operands.branch):
             intent = "eligibility"
         else:
             intent = "information"
@@ -732,7 +792,7 @@ def plan_deterministic(
 
     attributes = _detect_attributes(body_lower, intent)
     if not attributes and uses_context and session_state.last_attribute:
-        if session_state.last_attribute in {"balance", "channel", "benefit", "interest", "policy", "fee", "eligibility"}:
+        if session_state.last_attribute in {"balance", "channel", "benefit", "interest", "policy", "fee", "eligibility", "renewal"}:
             attributes = [session_state.last_attribute]  # type: ignore[list-item]
 
     # Build canonical English query rewrite for contextual, alias-resolved, or multilingual deterministic path.
@@ -749,7 +809,7 @@ def plan_deterministic(
         social_prefix=social_prefix,
         products=products,
         ambiguous_candidates=resolution.ambiguous_candidates,
-        unknown_product_mention=resolution.unknown_product_mention,
+        unknown_product_mention=None if uses_context else resolution.unknown_product_mention,
         uses_session_context=uses_context,
         attributes=attributes,
         comparison_metric=metric,

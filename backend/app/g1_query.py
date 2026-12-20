@@ -31,6 +31,17 @@ def ready_release(connection, settings):
         with RecoveryStore(settings.recovery_store).guard() as record:
             require_ready(connection, record, offline=settings.offline_data_dir is not None)
     release = corpus_release(connection, settings.retrieval_profile.split("-", 1)[1])
+    if settings.offline_inference_release and (
+        release != settings.offline_inference_release or connection.execute(text("""
+            SELECT EXISTS (
+                SELECT 1 FROM release_members m WHERE m.release_id=:r AND NOT EXISTS (
+                    SELECT 1 FROM serving_release_members safe WHERE safe.release_id=m.release_id
+                    AND safe.source_version_id=m.source_version_id
+                )
+            )
+        """), {"r": release}).scalar_one()
+    ):
+        return None
     if (
         release
         and settings.retrieval_profile in {"g2-local", "g3-local"}

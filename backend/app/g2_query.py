@@ -365,7 +365,56 @@ def answer_direct_fact(connection, release: str, product: str, kind: str, langua
                   rule_ms=round((perf_counter() - started) * 1000, 3))
 
 
-def reason(connection, release, products, intent, values, graph):
+def join_verified_answers(answers: list[Answer], language: str) -> Answer:
+    if any(answer.status != "answered" for answer in answers):
+        return abstain("insufficient_evidence", language=language)
+    return Answer(
+        "answered", "\n".join(answer.answer for answer in answers),
+        list({cite.id: cite for answer in answers for cite in answer.citations}.values()),
+        [claim for answer in answers for claim in answer.claims],
+        rule_ms=sum(answer.rule_ms or 0.0 for answer in answers),
+    )
+
+
+def branch_requirement_comparison(connection, release, product, question, language):
+    if not re.search(r"\b(?:minimum|balance|amb|requirement|criteria|threshold)\b", question):
+        return None
+    branches = list(dict.fromkeys(re.findall(r"\b(urban|core|rural)\b", question)))
+    if len(branches) != 2 or not re.search(r"\bbranch(?:es)?\b", question):
+        return None
+    results = []
+    for branch in branches:
+        values = Assessment(branch=branch)
+        graph = expand(connection, release, [product], values, kinds={"eligibility"})
+        scoped = [item for item in graph.items if item.candidate.definition.scope.branch == branch]
+        if len(scoped) != 1:
+            return None
+        item = scoped[0]
+        definition = item.candidate.definition
+        if not definition.rule or definition.scope.model_dump(exclude_none=True) != {"branch": branch}:
+            return None
+        options = [part for part in definition.rule.args if part.op == "or"]
+        if len(options) != 1 or len(options[0].args) != 2:
+            return None
+        leaves = {part.field: part.value for part in options[0].args if part.op == "gte"}
+        if set(leaves) != {"monthly_balance", "fixed_deposit"}:
+            return None
+        trace = execute(item.identifier, product, definition, values, release, str(item.evidence_id))
+        citation = verify_item(connection, release, item, values, graph, trace)
+        if not citation:
+            return abstain("citation_verification_failed", language=language)
+        amb = _format_amount(leaves["monthly_balance"], "INR")
+        fd = _format_amount(leaves["fixed_deposit"], "INR")
+        sentence = {
+            "en": f"{branch.title()} branch — {amb} average monthly balance or {fd} fixed deposit.",
+            "hi": f"{branch.title()} शाखा – {amb} औसत मासिक बैलेंस या {fd} की एफडी।",
+            "hinglish": f"{branch.title()} branch mein {amb} average monthly balance ya {fd} ki FD.",
+        }[language]
+        results.append(Answer("answered", sentence, [citation], [Claim(text=sentence, citation_ids=[citation.id])]))
+    return join_verified_answers(results, language)
+
+
+def reason(connection, release, products, intent, values, graph, *, language="en"):
     if len(products) != 1:
         return clarify("Which indexed product should I assess?", reason="ambiguous_product")
     rules = [
@@ -395,14 +444,26 @@ def reason(connection, release, products, intent, values, graph):
         citation = citation_for(stored) if stored else None
         if not citation or not verify_excerpt(connection, release, citation, graph.evidence_ids):
             return abstain("insufficient_evidence")
-        fields = ", ".join(name.replace("_", " ") for name in trace.missing)
+        names = {
+            "hi": {"age": "उम्र", "indian_citizen": "भारतीय नागरिकता की पुष्टि", "branch": "शाखा वर्ग",
+                   "monthly_balance": "औसत मासिक बैलेंस", "fixed_deposit": "एफडी की राशि"},
+            "hinglish": {"age": "age", "indian_citizen": "Indian citizenship ki confirmation",
+                         "branch": "branch category", "monthly_balance": "average monthly balance",
+                         "fixed_deposit": "fixed deposit amount"},
+        }.get(language, {})
+        fields = ", ".join(names.get(name, name.replace("_", " ")) for name in trace.missing)
         return clarify(
-            f"Please provide the following non-sensitive details: {fields}."
+            {
+                "en": f"Please confirm: {fields}.",
+                "hi": f"कृपया पुष्टि करें: {fields}।",
+                "hinglish": f"Please confirm karein: {fields}.",
+            }[language]
             if fields
             else "Which branch and application channel apply?",
             [citation],
             [trace],
             reason="missing_assessment_fields",
+            language=language,
         )
     citation = verify_item(connection, release, item, values, graph, trace)
     if not citation:
@@ -410,11 +471,18 @@ def reason(connection, release, products, intent, values, graph):
     if intent == "fee":
         claim = f"Indicative fee under the published conditions is INR {trace.amount:.2f}."
     else:
-        condition = "satisfied" if trace.outcome == Truth.TRUE else "unsatisfied"
-        claim = f"The published conditions for {products[0].title()} are {condition} for these inputs."
+        met = trace.outcome == Truth.TRUE
+        product = products[0].title()
+        claim = {
+            "en": f"The published conditions for {product} are {'satisfied' if met else 'unsatisfied'} for these inputs.",
+            "hi": f"इन जानकारियों के आधार पर {product} की प्रकाशित शर्तें {'पूरी होती हैं' if met else 'पूरी नहीं होतीं'}।",
+            "hinglish": f"In details par {product} ki published conditions {'meet hoti hain' if met else 'meet nahi hoti hain'}.",
+        }[language]
+    caveat = {"en": "This is an indicative assessment.", "hi": "यह एक सांकेतिक आकलन है।",
+              "hinglish": "Yeh ek indicative assessment hai."}[language]
     return Answer(
         "answered",
-        claim + " This is an indicative assessment.",
+        f"{claim} {caveat}",
         [citation],
         [Claim(text=claim, citation_ids=[citation.id])],
         traces=[trace],
@@ -824,6 +892,10 @@ def execute_structured_plan(connection, release: str, plan, *, explicit_intent: 
 
     values = plan.operands
     products = list(plan.products)
+    if plan.intent == "comparison" and len(products) == 1:
+        comparison = branch_requirement_comparison(connection, release, products[0], lowered, plan.language)
+        if comparison is not None:
+            return comparison
     if not products and plan.intent == "discovery":
         products = indexed_products(connection, release)[:4]
     if len(products) > 4:
@@ -832,7 +904,7 @@ def execute_structured_plan(connection, release: str, plan, *, explicit_intent: 
     rule_started = perf_counter()
     if plan.intent in {"fee", "eligibility"}:
         graph = expand(connection, release, products, values, kinds={plan.intent})
-        ans = reason(connection, release, products, plan.intent, values, graph)
+        ans = reason(connection, release, products, plan.intent, values, graph, language=plan.language)
     else:
         ans = discovery(
             connection,

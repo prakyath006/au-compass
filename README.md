@@ -13,7 +13,7 @@
 
 ## Overview
 
-AU Compass is a proposed conversational search assistant for banking product information. It will use authorised AU Small Finance Bank content to answer questions with traceable citations, ask for clarification when details are missing, and abstain or point users to official support when evidence is insufficient.
+AU Compass answers banking product questions from versioned evidence. The customer assistant asks for missing details, cites the source of supported claims, and abstains when applicable evidence is unavailable. The same application provides an embeddable widget and a role-protected Knowledge Operations dashboard.
 
 ## Core innovations
 
@@ -21,22 +21,20 @@ AU Compass is a proposed conversational search assistant for banking product inf
 - **Verify** checks material claims, numerical values, and applicability against approved evidence before presenting an answer.
 - **Evolve** detects source changes, withdraws affected critical facts, and stages updated knowledge releases for regression testing and approval.
 
-## Proposed stack
+## Stack
 
-The technologies proposed in the [master engineering specification](MASTER_SPEC.md) are pending final team agreement.
-
-| Area | Proposed technologies |
+| Area | Technologies |
 | --- | --- |
 | Backend and workers | Python 3.11 or 3.12, FastAPI, Pydantic |
 | Storage and retrieval | PostgreSQL, native full-text search, pgvector |
 | Frontend | React and TypeScript |
 | Local development | Docker Compose and offline fixtures |
-| Model providers | Adapters for OpenAI and Amazon Bedrock, with model selection pending evaluation |
-| Deployment | One approved AWS compute option, private S3 snapshots, SQS and EventBridge where available, and CloudWatch |
+| Model providers | OpenAI and Amazon Bedrock adapters with runtime authorisation and persistent spend controls |
+| Deployment | Docker Compose and Nginx, with a private single-host AWS Mumbai rehearsal |
 
 ## Development status
 
-Prompt Pirates has been shortlisted for Phase 4. G0 is a local application with a React interface, a FastAPI service, and PostgreSQL-backed full-text retrieval over fictional products. Supported questions return a source excerpt and citation. Queries outside that evidence scope receive an abstention. See the [G0 report](evaluation/reports/g0/REPORT.md) for verified behavior and limitations, and [MASTER_SPEC.md](MASTER_SPEC.md) for the proposed milestones.
+The public setup uses synthetic sources. The private AWS rehearsal verified a four-source offline AU Bank release with 175 evidence chunks and four reviewed executable rules. Approved evidence has a 24-hour capture freshness window. The bank release requires manual recapture and review. The independent three-arm comparison remains pending independent review and an eligible release. See the [implementation status](docs/implementation-status.md), [offline capture setup](data/README.md), and [development benchmark](evaluation/reports/live-product/OFFLINE_BANK_BENCHMARK.md).
 
 ## Run locally
 

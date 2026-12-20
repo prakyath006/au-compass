@@ -1,5 +1,12 @@
 # Implementation status
 
+## Submission checkpoint · 20 December 2026
+
+- The private bank corpus has four approved sources, 175 evidence chunks and four reviewed executable rules. The December 20 recaptures passed source and financial evidence comparison and were activated on the isolated local deployment. All 175 verified vectors and four original rule approvals were reused. Coverage excludes the unapproved charges documents and unsupported FAQ tables. AWS remains on its previous deployment until the private restart and refresh are authorised.
+- The offline recapture command prepares timestamped, hash-pinned batches and emits an evidence diff for review. The worker can reuse existing reviews and vectors when the persisted evidence is identical. Material changes require review before the publish role can activate a new release.
+- The private Mumbai rehearsal exercised the customer assistant, Knowledge Operations and widget. The rehearsal uses SSM access and a single host. Public HTTPS remains subject to organiser permission.
+- The earlier offline banking benchmark is team-reviewed development evidence. The separate 30-case comparison is awaiting independent review and release compatibility verification. Aggregate results for that comparison are unavailable.
+
 ## G0 verified locally
 
 - PostgreSQL 18.4 initialised with Alembic revision `0001_g0`. Five fixture sources across two fictional products produced five immutable source versions, ten chunks and evidence records, and one active release. Re-running ingestion kept the same counts and release ID.

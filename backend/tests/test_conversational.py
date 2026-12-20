@@ -153,11 +153,14 @@ def test_generalisation_arbitrary_products_aliases_hindi_typos_and_quarantine(tm
         with engine.connect() as conn:
             original_release = corpus_release(conn, "local")
         # Ingest three completely new products (including two sharing the "amber" prefix!)
+        # Use a unique per-run URL prefix so repeated runs do not collide with prior approved items.
+        run_id = uuid4().hex[:8]
+        url_root = f"https://banking.example.invalid/custom-{run_id}"
         (base_dir / "sitemap.xml").write_text(
-            """<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-                <url><loc>https://banking.example.invalid/custom/amber-star</loc></url>
-                <url><loc>https://banking.example.invalid/custom/amber-plus</loc></url>
-                <url><loc>https://banking.example.invalid/custom/copper-wren</loc></url>
+            f"""<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+                <url><loc>{url_root}/amber-star</loc></url>
+                <url><loc>{url_root}/amber-plus</loc></url>
+                <url><loc>{url_root}/copper-wren</loc></url>
             </urlset>""",
             encoding="utf-8",
         )
@@ -180,7 +183,6 @@ def test_generalisation_arbitrary_products_aliases_hindi_typos_and_quarantine(tm
             "<h2>Application channel</h2><p>Application channel is online.</p></body></html>",
             encoding="utf-8",
         )
-        url_root = "https://banking.example.invalid/custom"
         manifest = Manifest.model_validate(
             {
                 "corpus": "local",

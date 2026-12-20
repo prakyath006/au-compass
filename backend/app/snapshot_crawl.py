@@ -14,6 +14,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from app.crawl import Attempt, CrawlError, Manifest, canonical_url, sitemap_entries
 
 CSV_COLUMNS = ("url", "local_path", "retrieved_at", "category", "content_type")
+HASHED_CSV_COLUMNS = (*CSV_COLUMNS, "sha256")
 CATEGORIES = {"savings", "fixed_deposits", "credit_cards", "charges", "faqs"}
 
 
@@ -121,10 +122,11 @@ class CsvSnapshotInventory(SnapshotInventory):
         self.duplicates = []
         with manifest_file.open(encoding="utf-8-sig", newline="") as stream:
             reader = csv.DictReader(stream, strict=True)
-            if tuple(reader.fieldnames or ()) != CSV_COLUMNS:
+            columns = tuple(reader.fieldnames or ())
+            if columns not in (CSV_COLUMNS, HASHED_CSV_COLUMNS):
                 raise CrawlError("Invalid snapshot manifest CSV header")
             for index, row in enumerate(reader, 1):
-                if index > manifest.max_urls * 2 or set(row) != set(CSV_COLUMNS) or any(not value for value in row.values()):
+                if index > manifest.max_urls * 2 or set(row) != set(columns) or any(not value for value in row.values()):
                     raise CrawlError("Malformed or oversized snapshot manifest CSV")
                 local = Path(row["local_path"])
                 if local.is_absolute() or not local.parts or local.parts[0] != "snapshots" or ".." in local.parts:
@@ -133,7 +135,8 @@ class CsvSnapshotInventory(SnapshotInventory):
                 if category not in CATEGORIES or urlsplit(row["url"]).query:
                     raise CrawlError("Unknown offline document category or URL contains query parameters")
                 entry = SnapshotEntry(url=row["url"], file=str(Path(*local.parts[1:])),
-                                      media_type=row["content_type"], captured_at=row["retrieved_at"], category=category)
+                                      media_type=row["content_type"], captured_at=row["retrieved_at"],
+                                      category=category, sha256=row.get("sha256"))
                 if entry.url in entries:
                     if entries[entry.url] != entry:
                         raise CrawlError("Conflicting inventory rows for the same URL")
@@ -142,6 +145,16 @@ class CsvSnapshotInventory(SnapshotInventory):
                 else:
                     entries[entry.url] = entry
         self._set_inventory(manifest, list(entries.values()))
+        provenance = directory / "capture-provenance.json"
+        if provenance.exists():
+            if provenance.resolve() != provenance or provenance.stat().st_size > 256_000:
+                raise CrawlError("Invalid local capture provenance file")
+            bundle = SnapshotBundle.model_validate_json(provenance.read_bytes())
+            expected = {entry.url: entry for entry in bundle.entries}
+            if (bundle.approval_reference != manifest.approval_reference
+                    or len(expected) != len(bundle.entries) or set(expected) != set(self.entries)
+                    or expected != self.entries or any(not entry.sha256 for entry in expected.values())):
+                raise CrawlError("Capture provenance does not match the approved CSV inventory")
         self.discovery = self._local_sitemaps(directory / "sitemaps")
 
     def _local_sitemaps(self, directory: Path) -> dict:

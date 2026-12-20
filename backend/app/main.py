@@ -39,6 +39,7 @@ from app.g2_query import (
     conversational_answer,
     execute_structured_plan,
     finalize_textual,
+    join_verified_answers,
     permission_subject,
     prepare_textual,
     render_social_prefix,
@@ -57,6 +58,7 @@ from app.observability import TelemetryCollector
 from app.operations import operations_router, voice_router
 from app.planner import (
     direct_fact_kind,
+    direct_fee_kinds,
     RawModelPlan,
     default_followups,
     load_release_products,
@@ -66,6 +68,7 @@ from app.planner import (
     validate_model_plan,
     verify_generated_explanation,
 )
+from app.published_deposits import answer_published_deposit
 from app.recovery import SAFETY_LOCK, RecoveryStore, RecoveryUnavailable, require_ready
 from app.retrieval import active_release, retrieve
 from app.security import contains_sensitive_data, sanitize
@@ -640,13 +643,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 direct_answer = None
                 direct_path = "verified_structured_fact"
                 if g4 and not settings.simulated_test_provider:
+                    fee_kinds = direct_fee_kinds(cleaned, plan, resolution)
+                    if fee_kinds and plan.products[0] not in suspended:
+                        fees = [answer_direct_fact(phase1, active, plan.products[0], fee, plan.language)
+                                for fee in fee_kinds]
+                        if all(fee is not None for fee in fees):
+                            direct_answer = join_verified_answers(fees, plan.language)
                     kind = direct_fact_kind(cleaned, plan, resolution)
-                    if kind and plan.products[0] not in suspended:
+                    if direct_answer is None and kind and plan.products[0] not in suspended:
                         direct_answer = answer_direct_fact(phase1, active, plan.products[0], kind, plan.language, plan.operands)
                     if (direct_answer is None and settings.offline_data_dir is not None and plan.intent == "information"
                             and plan.unknown_product_mention and not plan.policy_blocked):
                         direct_answer = answer_exact_faq(phase1, active, cleaned, plan.products)
                         direct_path = "local_retrieval"
+                    if direct_answer is None and settings.offline_data_dir is not None:
+                        prior_renewal = (
+                            sess_state.last_attribute == "renewal" and
+                            re.search(r"\b(?:lien|maturity|instructions)\b", cleaned, re.I) is not None
+                        )
+                        direct_answer = answer_published_deposit(
+                            phase1, active, cleaned, plan, follows_renewal=prior_renewal
+                        )
+                        if direct_answer is not None:
+                            direct_path = "local_retrieval"
                 if use_external and direct_answer is None:
                     fence.release()
                 request.state.db_phase1_ms = round((perf_counter() - db1_t0) * 1000, 2)
@@ -988,7 +1007,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         else (list(plan.products) if len(plan.products) <= 1 else [])
                     )
                     single_product = remembered_products[0] if len(remembered_products) == 1 else ""
-                    last_attr = plan.attributes[0] if len(plan.attributes) == 1 else sess_state.last_attribute
+                    last_attr = (
+                        "renewal" if "renewal" in plan.attributes
+                        else (plan.attributes[0] if len(plan.attributes) == 1 else sess_state.last_attribute)
+                    )
                     if final_valid and (remembered_products or last_attr):
                         sessions.remember_state(
                             response_session,

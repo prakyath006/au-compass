@@ -2,7 +2,13 @@
 
 ## System architecture
 
-G0 runs the fixture ingestion command, PostgreSQL, FastAPI, and a standalone React client. The adjacent planned services are shown for context.
+The customer assistant and widget use the same FastAPI query and verification path. Knowledge Operations uses role-specific credentials for monitoring, refresh, review and publication. PostgreSQL stores source versions, chunks, approved rules, releases, model usage and review decisions. The independent recovery fence protects approved serving state across database restore or interrupted publication.
+
+The scoped bank deployment imports manually saved documents through the offline worker. Content hashes identify source bytes. Extracted evidence retains the heading, locator, text and applicable date. Equivalent records can retain their existing review decisions and vector values after an exact comparison, while materially changed evidence enters the review and quarantine workflow. Source capture time controls the 24-hour eligibility window. The release pin, provider permissions and spend ledger independently control live inference. The [offline intake runbook](../data/README.md) gives the operator entry point.
+
+The private Mumbai rehearsal uses a single EC2 host, a loopback frontend and IAM-authorised SSM forwarding. Database access stays on the application network, and the recovery fence is stored separately from PostgreSQL. The topology has a single host and Availability Zone. Public HTTPS is a separate organiser approval gate.
+
+The original G0 prototype and proposed components are shown below for historical context.
 
 ```mermaid
 flowchart LR

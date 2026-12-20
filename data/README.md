@@ -36,4 +36,21 @@ Run `initialise-offline` once against the pristine migrated database and a new i
 3. With the publish role, activate the reviewed candidate. Activation is atomic and requires a complete, fresh, offline inventory. The initial publication leaves the customer endpoint unready until this succeeds. Citations point to approved official URLs with the serving evidence version.
 4. For later refreshes, save the updated documents, update only the timestamps for sources actually recaptured, and queue another job. Changed source material can quarantine the previously serving evidence before the replacement is approved. Re-importing unchanged files with the same timestamp does not renew freshness. Files with different bytes at the same recorded capture time are rejected. Recapture often enough to stay within the existing 24-hour serving window.
 
+## Prepare an incremental recapture
+
+Use an incoming folder with only manually saved documents and a private capture record. Run from `backend/` with the locked dependencies. `discover` lists candidate local files, SHA-256 hashes, and recognised canonical links. It does not read file modification times as capture times.
+
+```powershell
+$incoming = "$env:USERPROFILE/Downloads/AU_Collection/2026-12-20"
+$previous = '../evaluation/private/previous-approved-inventory'
+$permit = "$previous/approved-sources.json"
+uv run --locked python -m app.offline_refresh --manifest $permit discover $incoming
+uv run --locked python -m app.offline_refresh --manifest $permit prepare $previous `
+    "$incoming/captures.json" '../evaluation/private/new-approved-inventory'
+```
+
+Create `captures.json` in the incoming folder. Its `approval_reference` must match the approved manifest. In `entries`, record each exact `url`, local filename as `file`, actual offset-bearing `captured_at`, `media_type`, and the SHA-256 from discovery. Record a declared `effective_date` only if you verified it in the document. Capture records are human attestations. The command checks the exact source set, timestamps, file hashes, document type, canonical metadata where available, and extraction against the previous approved inventory. A missing file, blocked page, expired capture or hash mismatch stops staging.
+
+The new directory includes the CSV, provenance, snapshots and a private `review-diff.json` with changed evidence and before/after locators. Point the offline worker at this complete staged directory and enqueue an inventory refresh using the refresh role. The worker checks the pinned bytes again. Exact bytes keep their existing source and evidence identities. Changed bytes get new citation identities. Link metadata differences are recorded separately from changes to extracted financial text, table structure or effective dates. The worker inherits review decisions only after revalidating the exact rule evidence and payload against an otherwise equivalent source. It reuses non-test vectors for exact matching chunk inputs under their original model and dimensions. A material change keeps the existing quarantine and review path. The publish role must activate a new candidate after the lifecycle checks and required reviews pass. Keep serving deterministic if the live release pin or required vectors are missing. Any new provider indexing requires separate authorisation.
+
 This profile has no automatic recapture, OCR for image-only PDFs, or live semantic retrieval. Unsupported layouts and ambiguous financial provisions require a real-document review. A historical restore or attempted rollback remains fenced. The offline intake cannot reconcile a restored historical database or use it to bypass the existing Recovery Safety Fence. [Recovery and rollback runbook](../LIVE_INTEGRATION_RUNBOOK.md)

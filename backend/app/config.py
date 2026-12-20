@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     admin_role_tokens: dict[str, SecretStr] = Field(default_factory=dict)
     recovery_store: Path | None = None
     offline_data_dir: Path | None = None
+    offline_inference_release: str | None = Field(default=None, pattern=r"^approved-[0-9a-f]{64}$")
     allow_live_crawl: bool = False
     allow_speech_calls: bool = False
     speech_model: str = ""
@@ -74,6 +75,16 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def verify_offline_profile(self):
+        if self.offline_inference_release is not None:
+            if (
+                self.offline_data_dir is None or self.retrieval_profile != "g4-approved"
+                or self.provider_mode != "live" or self.provider != "openai" or not self.allow_provider_calls
+                or self.allow_live_crawl or self.allow_speech_calls or self.simulated_test_provider
+                or self.provider_retries != 0 or self.model_spend_limit_usd is None
+                or self.model_spend_limit_usd <= 0
+            ):
+                raise ValueError("Snapshot inference requires an approved release pin, bounded live provider and no other external adapters")
+            return self
         if self.offline_data_dir is not None and (
             self.retrieval_profile != "g4-approved" or self.provider_mode != "deterministic-only"
             or self.allow_live_crawl or self.allow_provider_calls or self.allow_speech_calls

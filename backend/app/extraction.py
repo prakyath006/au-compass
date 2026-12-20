@@ -4,7 +4,7 @@ from datetime import date, datetime
 from urllib.parse import urljoin, urlsplit
 
 import pymupdf
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 
 class IncompleteDocument(Exception):
@@ -96,7 +96,20 @@ def parse_html(payload: bytes, url: str, *, saved_category: str | None = None) -
             links.clear()
 
     block_names = {"p", "li", "dt", "dd", "summary", "blockquote", "table", "details"}
-    for node in body.find_all([*block_names, "h1", "h2", "h3", "h4", "h5", "h6"]):
+    heading_names = {"h1", "h2", "h3", "h4", "h5", "h6"}
+    if saved_category:
+        # Saved HTML can wrap real paragraphs or lists in an invalid outer paragraph.
+        # Unwrap only containers with no text or inline children of their own.
+        for paragraph in body.find_all("p"):
+            children = [child for child in paragraph.children if isinstance(child, Tag) or str(child).strip()]
+            if children and all(isinstance(child, Tag) and child.name in block_names | {"ol", "ul"}
+                                for child in children):
+                paragraph.unwrap()
+        for heading in body.find_all("h3"):
+            nested = heading.find("p", recursive=False)
+            if nested and clean(heading.get_text(" ")) == clean(nested.get_text(" ")):
+                nested.unwrap()
+    for node in body.find_all([*block_names, *heading_names]):
         if any(parent.name in block_names for parent in node.parents if parent is not body):
             continue
         if node.name.startswith("h"):

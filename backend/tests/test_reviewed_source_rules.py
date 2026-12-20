@@ -1,10 +1,16 @@
+import base64
+import json
+import struct
 from datetime import date
 from decimal import Decimal
 import os
 from uuid import uuid4
 
 import pytest
+import httpx
 from fastapi.testclient import TestClient
+from openai import OpenAI
+from pydantic import ValidationError
 from sqlalchemy import text
 
 from app.banking import Assessment, Truth, definition_applicability, execute
@@ -17,6 +23,7 @@ from app.intake import proposes
 from app.main import create_app
 from app.planner import direct_fact_kind, plan_deterministic, resolve_products
 from app.recovery import RecoveryStore, begin_recovery
+from app.search import store_embedding
 from app.snapshot_crawl import CsvSnapshotInventory
 from app.structured import rate_definition
 
@@ -105,6 +112,31 @@ def test_ambiguous_products_cannot_select_a_direct_financial_fact():
     assert direct_fact_kind(query, plan_deterministic(query, "en", resolution, session), resolution) == "annual_fee"
 
 
+def test_scoped_provider_requires_release_pin_budget_and_no_other_network_adapters(tmp_path):
+    fields = dict(database_url="postgresql+psycopg://u:p@localhost/synthetic",
+                  retrieval_profile="g4-approved", offline_data_dir=tmp_path,
+                  provider_mode="live", provider="openai", allow_provider_calls=True, provider_retries=0,
+                  offline_inference_release="approved-" + "a" * 64, model_spend_limit_usd=Decimal("0.012"))
+    assert Settings(**fields).offline_inference_release == fields["offline_inference_release"]
+    for unsafe in ({"offline_inference_release": None}, {"model_spend_limit_usd": None},
+                   {"allow_live_crawl": True}, {"allow_speech_calls": True}, {"provider_retries": 1}):
+        with pytest.raises(ValidationError):
+            Settings(**(fields | unsafe))
+
+
+def test_filler_normalisation_allows_paraphrase_verbs_without_dropping_safety_terms():
+    from app.search import terms_for
+
+    # Conversational framing verbs should not become mandatory lexical tokens.
+    assert terms_for("Could you explain what digital statements benefit Juniper Savings offers?") == [
+        "digital", "statements", "benefit", "juniper", "savings"
+    ]
+    # Negative cases: product names, unsupported attributes, and misleading terms must remain required.
+    assert "paper" in terms_for("Could you explain the paper statements benefit of Juniper Savings?")
+    assert "locker" in terms_for("Could you explain the locker rent of Juniper Savings?")
+    assert "maple" in terms_for("Could you explain the digital statements benefit of Maple Savings?")
+
+
 def rate_table(**updates):
     terms = {
         "Tenure range": "12 months 1 day to less than 15 months",
@@ -155,7 +187,7 @@ def test_rate_windows_disallow_unmapped_columns_and_respect_adjacent_ranges():
 
 
 @pytest.mark.skipif(os.getenv("COMPASS_TEST_REVIEWED_DB") != "1", reason="requires an isolated pristine PostgreSQL database")
-def test_reviewed_rules_through_customer_and_admin_api(tmp_path):
+def test_reviewed_rules_through_customer_and_admin_api(tmp_path, monkeypatch):
     from test_offline_inventory import OPERATORS, prepare
 
     manifest, rows = prepare(tmp_path)
@@ -231,6 +263,18 @@ def test_reviewed_rules_through_customer_and_admin_api(tmp_path):
             assert unknown["status"] == "clarification"
             ambiguous = query("Am I eligible for Blue Orchard?", assessment | {"branch": None})
             assert ambiguous["status"] == "clarification"
+            hindi = query("मैं 21 साल का भारतीय नागरिक हूँ। कोर शाखा में मेरा औसत मासिक बैलेंस ₹4,101 है। क्या मैं Blue Orchard के लिए पात्र हूँ?")
+            assert hindi["status"] == "answered" and "पूरी होती हैं" in hindi["answer"], hindi
+            roman = query("Main 21 saal ka Indian citizen hoon. Core branch mein mera monthly average balance INR 4100 hai. Kya main Blue Orchard ke liye eligible hoon?")
+            assert roman["status"] == "answered" and "published conditions meet hoti hain" in roman["answer"], roman
+            missing = query("मैं 21 साल का हूँ। कोर शाखा में मेरा औसत मासिक बैलेंस ₹4,101 है। क्या मैं Blue Orchard के लिए पात्र हूँ?")
+            assert missing["status"] == "clarification" and "नागरिकता" in missing["clarification"], missing
+            comparison = query("Compare the urban and core branch average monthly balance for Blue Orchard.")
+            assert comparison["status"] == "answered" and len(comparison["claims"]) == 2, comparison
+            fees = query("Dove Credit Card ki joining fee aur yearly membership fee kya hain?")
+            assert fees["status"] == "answered" and len(fees["claims"]) == 2, fees
+            unsupported = query("What is the joining fee and cash withdrawal limit for Dove Credit Card?")
+            assert unsupported["status"] == "abstained" and not unsupported["citations"]
             rate_question = "What is the annual interest rate for Indigo Kite?"
             terms = {"tenor": {"months": 12, "days": 1}, "deposit_principal": 1000, "payout": "monthly",
                      "deposit_variant": "non-callable", "customer_category": "senior", "age": 60,
@@ -247,5 +291,62 @@ def test_reviewed_rules_through_customer_and_admin_api(tmp_path):
             assert faq["citations"][0]["url"] == rows[4]["url"]
             omitted = query("What penalty applies to a missing instruction?")
             assert omitted["status"] == "abstained" and not omitted["citations"]
+
+        with engine.begin() as conn:
+            chunks = conn.execute(text("SELECT id FROM chunks ORDER BY id")).scalars().all()
+            for chunk in chunks:
+                store_embedding(conn, chunk, "openai:text-embedding-3-small", 3, [1, 0, 0])
+        live = Settings(
+            database_url=config.database_url, retrieval_profile="g4-approved", provider_mode="live",
+            offline_data_dir=tmp_path, recovery_store=config.recovery_store, offline_inference_release=release,
+            allow_provider_calls=True, provider="openai", openai_api_key="synthetic-fixture-key",
+            embedding_model="text-embedding-3-small", generation_model="gpt-6-luna", embedding_dimensions=3,
+            provider_retries=0, model_spend_limit_usd=Decimal("0.012"), enable_grounded_generation=False,
+            cost_input_per_million_usd=Decimal("0.10"), cost_output_per_million_usd=Decimal("0.50"),
+            cost_embedding_per_million_usd=Decimal("0.02"),
+        )
+        stages = []
+        bad_selection = False
+
+        def fixture(request):
+            payload = json.loads(request.read())
+            if request.url.path.endswith("/embeddings"):
+                stages.append("embedding")
+                vector = base64.b64encode(struct.pack("<3f", 1, 0, 0)).decode()
+                return httpx.Response(200, json={"model": live.embedding_model,
+                    "data": [{"index": 0, "embedding": vector}], "usage": {"prompt_tokens": 8, "total_tokens": 8}})
+            kind = payload["text"]["format"]["name"]
+            stages.append(kind)
+            if kind == "query_plan":
+                result = {"intent": "information", "language": "hi", "product_mentions": ["Blue Orchard"],
+                          "attributes": ["eligibility"], "english_query": "Blue Orchard eligibility"}
+            else:
+                assert kind == "evidence_selection"
+                offered = json.loads(payload["input"])["evidence"]
+                result = {"evidence_ids": ["9999999" if bad_selection else offered[0]["id"]]}
+            return httpx.Response(200, json={"output": [{"type": "message", "content": [
+                {"type": "output_text", "text": json.dumps(result)}
+            ]}], "usage": {"input_tokens": 80, "output_tokens": 20, "total_tokens": 100}})
+
+        with OpenAI(api_key="synthetic-fixture-key", max_retries=0,
+                    http_client=httpx.Client(transport=httpx.MockTransport(fixture))) as sdk:
+            monkeypatch.setattr("app.model_adapters.OpenAI", lambda **_: sdk)
+            with TestClient(create_app(live)) as client:
+                assert client.get("/readyz").status_code == 200
+                question = {"query": "Blue Orchard की प्रकाशित शर्तें ज़रा समझाइए।", "language": "hi"}
+                result = client.post("/api/v1/query", json=question).json()
+                assert result["status"] == "answered" and result["citations"][0]["url"] == rows[0]["url"], result
+                assert stages == ["query_plan", "embedding", "evidence_selection"]
+                stages.clear()
+                bad_selection = True
+                result = client.post("/api/v1/query", json=question).json()
+                assert result["status"] == "abstained" and not result["citations"], result
+                assert stages == ["query_plan", "embedding", "evidence_selection"]
+                stages.clear()
+                fee = client.post("/api/v1/query", json={"query": "What is the annual fee for Dove Credit Card?"}).json()
+                assert fee["status"] == "answered" and not stages
+                wrong = live.model_copy(update={"offline_inference_release": "approved-" + "f" * 64})
+                with TestClient(create_app(wrong)) as unpinned:
+                    assert unpinned.get("/readyz").status_code == 503 and not stages
     finally:
         engine.dispose()

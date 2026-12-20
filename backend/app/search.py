@@ -16,6 +16,8 @@ from app.security import contains_model_instructions
 _FILLER = frozenset(
     (  # noqa: SIM905
         "what where when who which is are was does do did of the a an to for with in on i me my can may "
+        "could explain describe offer offers provide provides give gives support supports get know check "
+        "find list help available you your brother bhai "
         "how much many about please tell show need want should would it information details and or "
         "requirements required require must maintain keep account product document applies apply"
     ).split()
@@ -81,6 +83,24 @@ def exact_faq(connection: Connection, release: str, question: str, products: lis
     if len(rows) != 1 or contains_model_instructions(rows[0]["excerpt"]):
         return None
     return Citation.model_validate(dict(rows[0]))
+
+
+def scoped_snapshot_citations(connection: Connection, release: str, category: str) -> list[Candidate]:
+    """Load a bounded approved document category for exact structured quote matching."""
+    rows = connection.execute(
+        text("""
+            SELECT CAST(e.id AS text) AS id, s.canonical_url AS url, v.snapshot->>'title' AS title,
+                   c.body AS excerpt, v.content_hash AS source_version, c.locator, v.fetched_at AS checked_at,
+                   c.product
+        """ + _IN_SCOPE + """
+            AND r.active AND r.corpus='approved' AND v.snapshot->>'inventory_category'=:category
+            ORDER BY e.id LIMIT 201
+        """),
+        {"release": release, "category": category},
+    ).mappings().all()
+    if len(rows) > 200:
+        return []
+    return [Candidate(Citation.model_validate(dict(row)), row["product"], "", True) for row in rows]
 
 
 def reciprocal_rank_fusion(rankings: list[list[int]], constant: int = 60) -> list[int]:
@@ -304,10 +324,25 @@ def index_embeddings(
     release_id=None,
     max_batches=None,
     corpus: str | None = None,
+    offline_settings: Settings | None = None,
 ) -> int:
     total = 0
     target_corpus = corpus or "approved"
     with engine.begin() as connection:
+        if offline_settings is not None:
+            from app.recovery import SAFETY_LOCK, RecoveryStore, require_ready
+
+            if not offline_settings.offline_inference_release or release_id != offline_settings.offline_inference_release:
+                raise ValueError("Snapshot embedding requires the exact authorised release")
+            connection.execute(text("SELECT pg_advisory_xact_lock_shared(:key)"), {"key": SAFETY_LOCK})
+            with RecoveryStore(offline_settings.recovery_store).guard() as record:
+                require_ready(connection, record, offline=True)
+                if corpus_release(connection, "approved") != release_id or connection.execute(text("""
+                    SELECT count(*) FROM serving_release_members WHERE release_id=:r
+                """), {"r": release_id}).scalar_one() != connection.execute(text("""
+                    SELECT count(*) FROM release_members WHERE release_id=:r
+                """), {"r": release_id}).scalar_one():
+                    raise ValueError("Snapshot embedding requires all pinned sources to remain serving")
         connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:model))"), {"model": provider.model})
         release = release_id or corpus_release(connection, target_corpus)
         if (
@@ -323,6 +358,14 @@ def index_embeddings(
             raise ValueError("The selected release cannot receive embeddings")
         if not release:
             raise ValueError(f"No eligible {target_corpus} content release")
+        if target_corpus == "approved" and offline_settings is None and connection.execute(text("""
+            SELECT EXISTS(
+                SELECT 1 FROM release_members m JOIN source_versions v ON v.id=m.source_version_id
+                WHERE m.release_id=:r AND v.snapshot->>'capture_method'='supplied_snapshot'
+                  AND v.snapshot ? 'inventory_category'
+            )
+        """), {"r": release}).scalar_one():
+            raise ValueError("CSV snapshot evidence requires an explicit release-pinned inference authorisation")
         batches = 0
         while max_batches is None or batches < max_batches:
             pending = connection.execute(
@@ -366,6 +409,11 @@ def main() -> None:
     args = parser.parse_args()
     settings = Settings()
     target_corpus = args.corpus or ("approved" if settings.retrieval_profile.endswith("-approved") else "local")
+    if settings.offline_data_dir is not None and (
+        settings.offline_inference_release is None or args.release != settings.offline_inference_release
+        or target_corpus != "approved"
+    ):
+        parser.error("Snapshot embedding requires the exact authorised active release and approved corpus")
     engine = database_engine(settings)
     provider = ModelAdapter(settings, engine=engine, corpus=target_corpus)
     op_type = args.operation
@@ -381,6 +429,7 @@ def main() -> None:
             release_id=args.release,
             max_batches=args.max_batches,
             corpus=target_corpus,
+            offline_settings=settings if settings.offline_data_dir is not None else None,
         )
         print(f"Indexed {count} {target_corpus} chunks")
     finally:

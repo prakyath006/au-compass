@@ -1,6 +1,8 @@
 import csv
 import os
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,7 +16,9 @@ from app.db import database_engine
 from app.evolve import TransitionError, activate, work_once
 from app.extraction import IncompleteDocument, parse_html
 from app.main import create_app
+from app.offline_refresh import prepare as prepare_refresh
 from app.recovery import RecoveryStore, begin_recovery
+from app.search import store_embedding
 from app.snapshot_crawl import CSV_COLUMNS, CsvSnapshotInventory
 
 BASE = "https://offline-docs.example.invalid"
@@ -118,6 +122,15 @@ def test_saved_rate_table_keeps_tenor_scope_date_and_rate_in_same_evidence():
     )
 
 
+def test_saved_accordion_preserves_list_boundaries_without_duplicating_the_heading():
+    plain = b"""<html><title>Fixture</title><main><h3>Eligibility</h3>
+    <p>Requirements:</p><ul><li>Keep the stated balance</li><li>Meet the minimum age</li></ul>
+    </main></html>"""
+    saved = plain.replace(b"<h3>Eligibility</h3>", b'<h3><p class="MsoNormal">Eligibility</p></h3>')
+    saved = saved.replace(b"<p>Requirements", b"<p><p>Requirements").replace(b"</ul>", b"</ul></p>")
+    assert parse_html(saved, BASE, saved_category="savings") == parse_html(plain, BASE, saved_category="savings")
+
+
 def test_local_xml_is_only_a_hint_and_missing_files_are_reported(tmp_path):
     manifest, rows = prepare(tmp_path)
     (tmp_path / "sitemaps" / "parent.xml").write_text(
@@ -137,6 +150,42 @@ def test_local_xml_is_only_a_hint_and_missing_files_are_reported(tmp_path):
     write_inventory(tmp_path, rows + [rows[0] | {"local_path": "snapshots/other.html"}])
     with pytest.raises(CrawlError, match="Conflicting inventory rows"):
         CsvSnapshotInventory(manifest, tmp_path)
+
+
+def test_refresh_staging_pins_bytes_and_reports_material_evidence(tmp_path):
+    previous, incoming = tmp_path / "previous", tmp_path / "incoming"
+    previous.mkdir()
+    incoming.mkdir()
+    manifest, rows = prepare(previous)
+    entries = []
+    for row in rows:
+        old = previous / row["local_path"]
+        payload = old.read_bytes()
+        if old.name == "orchard.html":
+            payload = payload.replace(b"2300", b"2700")
+        if old.name == "kite.html":
+            payload += b"<!-- only formatting -->"
+        (incoming / old.name).write_bytes(payload)
+        entries.append(dict(url=row["url"], file=old.name, captured_at=row["retrieved_at"],
+                            media_type=row["content_type"], sha256=sha256(payload).hexdigest()))
+    record = incoming / "captures.json"
+    bundle = {"approval_reference": manifest.approval_reference, "entries": entries}
+    record.write_text(json.dumps(bundle), encoding="utf-8")
+    output = tmp_path / "staged"
+    with pytest.raises(CrawlError, match="genuine later capture"):
+        prepare_refresh(manifest, previous, record, output)
+    for entry in entries:
+        entry["captured_at"] = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+    record.write_text(json.dumps(bundle), encoding="utf-8")
+    result = {row["url"]: row for row in prepare_refresh(manifest, previous, record, output)}
+    assert result[rows[0]["url"]]["classification"] == "material"
+    assert result[rows[0]["url"]]["changed_sections"] == 1
+    assert result[rows[1]["url"]]["classification"] == "formatting"
+    assert result[rows[2]["url"]]["classification"] == "unchanged"
+    inventory = CsvSnapshotInventory(manifest, output)
+    assert inventory.fetch(rows[0]["url"], "document").status == "discovered"
+    (output / rows[0]["local_path"]).write_bytes(b"tampered")
+    assert inventory.fetch(rows[0]["url"], "document").status == "failed"
 
 
 @pytest.mark.skipif(os.getenv("COMPASS_TEST_OFFLINE_DB") != "1", reason="requires a pristine disposable PostgreSQL database")
@@ -197,6 +246,26 @@ def test_admin_import_reviews_activation_and_reimport(tmp_path):
                 rows[0]["url"], rows[1]["url"]
             }
             path = tmp_path / rows[0]["local_path"]
+            with engine.begin() as connection:
+                chunk = connection.execute(text("SELECT chunk_id FROM evidence WHERE id=:id"),
+                                           {"id": int(original["citations"][0]["id"])}).scalar_one()
+                store_embedding(connection, chunk, "synthetic-vector-reuse", 2, [1.0, 0.0])
+                store_embedding(connection, chunk, "synthetic-test-only", 2, [1.0, 0.0], test_only=True)
+            path.write_bytes(path.read_bytes() + b"<!-- layout changed only -->")
+            rows[0]["retrieved_at"] = (datetime.now(UTC) - timedelta(minutes=15)).replace(microsecond=0).isoformat()
+            write_inventory(tmp_path, rows)
+            formatting, state, impact = refresh(client)
+            assert state == "complete" and formatting != release and not impact["quarantined_versions"]
+            with engine.connect() as connection:
+                lifecycle = connection.execute(text("SELECT required_reviews,checks FROM release_lifecycle WHERE release_id=:r"),
+                                               {"r": formatting}).one()
+                assert not lifecycle.required_reviews
+                reuse = next(check for check in lifecycle.checks if check["name"] == "equivalent offline evidence reuse")
+                assert reuse["details"]["reviewed_items"] > 0 and reuse["details"]["verified_vectors"] == 1
+            assert publish(client, formatting).status_code == 200
+            formatted = ask(client, "What is the monthly minimum balance for Blue Orchard?")
+            assert "2300" in formatted["answer"]
+            assert formatted["citations"][0]["source_version"] != original["citations"][0]["source_version"]
             path.write_text(path.read_text(encoding="utf-8").replace("2300", "2700"), encoding="utf-8")
             stale, state, stale_impact = refresh(client)
             assert stale is None and state == "failed" and stale_impact["coverage"]["failed"] == 1

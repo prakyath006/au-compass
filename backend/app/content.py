@@ -210,7 +210,8 @@ def ingest_content(
             if version is None:
                 existing = connection.execute(
                     text("""
-                    SELECT id, snapshot, parser_version FROM source_versions WHERE source_id = :source AND content_hash = :hash
+                    SELECT id, snapshot, parser_version, effective_date FROM source_versions
+                    WHERE source_id = :source AND content_hash = :hash
                 """),
                     {"source": source, "hash": digest},
                 ).one()
@@ -225,6 +226,12 @@ def ingest_content(
                         "incomplete",
                         "unchanged bytes have a different extraction scope",
                     )
+                    continue
+                if isinstance(crawler, CsvSnapshotInventory) and (
+                    existing.snapshot != json.loads(json.dumps(snapshot))
+                    or existing.effective_date != document.effective_date
+                ):
+                    attempt.status, attempt.reason = "incomplete", "unchanged bytes have different parsed evidence"
                     continue
                 version = existing.id
             else:
