@@ -224,3 +224,32 @@ def test_requirement_aware_shortlist_covers_multiple_requirements_on_one_product
         )
     ids = {c.citation.id for c in out}
     assert "3" in ids and "4" in ids
+
+
+def test_p1_unmapped_devanagari_topic_fails_closed_in_safe_evidence():
+    from app.search import safe_evidence, unmapped_unicode_terms
+
+    # Arbitrary unsupported Devanagari topics must never fall back to generic product matches.
+    assert unmapped_unicode_terms("Aurora Savings के बीमा का प्रीमियम क्या है?")
+    assert unmapped_unicode_terms("Aurora Savings के डीमैट खाते का शुल्क क्या है?")
+    gen = candidate(9, "aurora savings", "Aurora Savings general overview and application steps.")
+    assert safe_evidence([gen], "Aurora Savings के बीमा का प्रीमियम क्या है?") == []
+    # Supported normalised Hindi phrase leaves zero unmapped Devanagari topic tokens.
+    assert unmapped_unicode_terms("Aurora Savings का औसत मासिक बैलेंस क्या है?") == []
+
+
+def test_p3_semantic_rank_one_candidate_preserved_before_lexical_overlap():
+    lex_noise = candidate(1, "aurora savings", "Branch opening video banking branch video savings help.")
+    sem_best = Candidate(
+        Citation(id="2", url="https://fixture.example.invalid/2", title="aurora savings",
+                 locator="How to apply", excerpt="Complete identity check online or in person.",
+                 source_version="a" * 64, checked_at=datetime.now(UTC)),
+        "aurora savings", "", False, semantic_rank=1,
+    )
+    with patch("app.grounded.verify_excerpt", side_effect=lambda conn, release, cite, available: cite):
+        out = evidence_shortlist(
+            None, "release", [lex_noise, sem_best],
+            "branch and video banking steps for aurora savings",
+            ["aurora savings"],
+        )
+    assert out[0].citation.id == "2"

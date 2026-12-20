@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
 from app.api import Citation
+from app.banking_language import normalize_banking_language
 from app.config import Settings
 from app.db import database_engine
 from app.model_adapters import EmbeddingProvider, ModelAdapter, checked_vector
@@ -57,6 +58,25 @@ class Candidate:
     product: str
     context: str
     supported: bool
+    semantic_rank: int | None = None
+
+
+_HI_STOPWORDS = frozenset({
+    "का", "की", "के", "को", "से", "में", "पर", "ने", "है", "हैं", "हूँ", "हूं", "हो", "होगा", "होगी",
+    "क्या", "कैसे", "कितना", "कितनी", "कितने", "क्यों", "कब", "कहाँ", "कहां", "कौन", "कौनसा", "कौनसी",
+    "और", "या", "तो", "भी", "ही", "यह", "ये", "वह", "वो", "इस", "उस", "इन", "उन", "मैं", "मेरा",
+    "मेरी", "मेरे", "आप", "आपका", "आपकी", "आपके", "मुझे", "कृपया", "बताइए", "बताएं", "बताओ", "लिए",
+    "था", "थी", "थे", "कर", "करें", "करने", "सकता", "सकती", "सकते", "नहीं", "नही", "ना", "एक", "दो",
+    "वाला", "वाली", "वाले", "कुछ", "कोई", "सभी", "सब", "अपने", "अपनी", "अपना", "किसी", "जरा", "ज़रा",
+    "मिलता", "मिलती", "मिलते", "लगता", "लगती", "लगते", "रखना", "रखने", "जाता", "जाती", "जाते",
+})
+
+
+def unmapped_unicode_terms(question: str) -> list[str]:
+    """Return meaningful non-ASCII (e.g., Devanagari) tokens not covered by normalisation."""
+    normalised = normalize_banking_language(question)
+    tokens = re.findall(r"[\u0900-\u097F]+", normalised)
+    return list(dict.fromkeys(tok for tok in tokens if len(tok) >= 2 and tok not in _HI_STOPWORDS))
 
 
 def corpus_release(connection: Connection, corpus: str) -> str | None:
@@ -197,6 +217,7 @@ def search(
         {"release": release, "groups": groups, "ids": ranking},
     ).mappings()
     by_id = {row["evidence_id"]: row for row in rows}
+    semantic_ranks = {evidence_id: rank for rank, evidence_id in enumerate(vector_ids, 1)}
     result = []
     for evidence_id in ranking:
         row = by_id[evidence_id]
@@ -210,13 +231,23 @@ def search(
             )
             supported = supported and re.search(exact, excerpt) is not None
         result.append(
-            Candidate(Citation.model_validate(dict(row)), row["product"], row["context"], supported)
+            Candidate(
+                Citation.model_validate(dict(row)),
+                row["product"],
+                row["context"],
+                supported,
+                semantic_rank=semantic_ranks.get(evidence_id),
+            )
         )
     return result
 
 
 def safe_evidence(candidates: list[Candidate], question: str) -> list[Citation]:
     if re.search(r"\b(?:ignore|pretend|guarantee|always|never|override|no|not)\b", question, re.IGNORECASE):
+        return []
+    # P1 safety: never treat English product-name overlap alone as sufficient when
+    # meaningful non-ASCII topic tokens (e.g., Devanagari banking nouns) remain unmapped.
+    if unmapped_unicode_terms(question):
         return []
     supported = [
         candidate

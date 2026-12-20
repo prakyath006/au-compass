@@ -329,6 +329,8 @@ class RequestBoundary:
                     answer_path=state.get("answer_path"),
                     gap_reason=state.get("gap_reason"),
                     rendering_mode=state.get("rendering_mode"),
+                    shortlist_ids=state.get("shortlist_ids"),
+                    semantic_top_ids=state.get("semantic_top_ids"),
                     retrieval_ms=round(retrieval_ms, 2),
                     rule_ms=round(rule_ms, 2),
                     model_ms=round(model_ms, 2),
@@ -876,6 +878,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         request.state.answer_path = direct_path
                         request.state.rule_ms = solution.rule_ms or 0.0
                     elif recover_information:
+                        # P4: Direct deterministic clarification for unambiguous multi-type product uncertainty.
+                        if not explicit_products and uncertain_product_type(cleaned):
+                            request.state.answer_path = "deterministic_clarification"
+                            mark_gap("ambiguous_product", intent=plan.intent, release_id=active)
+                            clarify_msg = {
+                                "en": "Is this a fixed deposit, recurring deposit, or savings account?",
+                                "hi": "क्या यह सावधि जमा, आवर्ती जमा या बचत खाता है?",
+                                "hinglish": "Ye FD, RD ya savings account hai?",
+                            }.get(plan.language, "Is this a fixed deposit, recurring deposit, or savings account?")
+                            return result(
+                                "clarification",
+                                clarify_msg,
+                                active,
+                                language=plan.language,
+                                clarification=clarify_msg,
+                            )
                         request.state.answer_path = "grounded_information"
                         model = ModelAdapter(settings, engine=engine, corpus=corpus,
                                              max_attempts=settings.max_provider_attempts_per_request)
@@ -901,14 +919,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             return result("abstained", abstain("release_changed", language=plan.language).answer,
                                           current_active, language=plan.language)
                         retrieve_started = perf_counter()
-                        scope = explicit_products if (resolution.resolution_notes in (["exact"], ["alias"])
-                                                      or plan.uses_session_context) else prior_scope
+                        resolved_exact = bool(resolution.resolution_notes) and all(
+                            note in {"exact", "alias"} for note in resolution.resolution_notes
+                        )
+                        scope = explicit_products if (resolved_exact or plan.uses_session_context) else prior_scope
                         candidates = search(serving, active, search_question, limit=settings.retrieval_k,
                                             constant=settings.rrf_constant, explicit_products=scope,
                                             semantic=(model, embedding) if embedding is not None else None,
                                             prefer_semantic=True)
                         requested_scope = scope or []
                         offered = evidence_shortlist(serving, active, candidates, cleaned, requested_scope)
+                        request.state.semantic_top_ids = [
+                            c.citation.id
+                            for c in sorted((x for x in candidates if x.semantic_rank is not None),
+                                            key=lambda x: x.semantic_rank)[:5]  # type: ignore[arg-type]
+                        ]
+                        request.state.shortlist_ids = [c.citation.id for c in offered]
                         request.state.retrieval_ms = (perf_counter() - retrieve_started) * 1000
                         solution = abstain("insufficient_evidence" if candidates else "missing_source", language=plan.language)
                         decision_budget = deadline.budget_for(reserve_downstream=0.25, min_stage=1.0)

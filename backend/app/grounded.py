@@ -358,6 +358,13 @@ def evidence_shortlist(conn, release: str, candidates: list[Candidate], question
         total_chars += c_len
         return True
 
+    # Stage 0 (P3): Preserve the highest-ranked eligible semantic candidate first so
+    # lexical clause overlap cannot displace a top vector hit.
+    semantic_eligible = [c for c in eligible if c.semantic_rank is not None]
+    if semantic_eligible:
+        best_semantic = min(semantic_eligible, key=lambda c: c.semantic_rank)  # type: ignore[arg-type]
+        _try_add(best_semantic)
+
     # Stage 1: Greedily cover each distinct requirement clause with the best-matching eligible candidate.
     if len(requirements) >= 2:
         for req_terms in requirements:
