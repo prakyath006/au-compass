@@ -11,16 +11,3 @@ Use --preflight for unpaid verification. Add --dataset and --dataset-sha256 when
 Give reviewers BLINDED-REVIEW.md, BLINDED-SCORES.template.csv and RUBRIC.json, along with independent scoring references. Keep private outputs and the arm key under coordinator-only access. Record run_sha256 from capture in an independent location. Save the completed CSV in the same run directory and invoke --lock-scores with --run-sha256. Record the printed lock digest independently before invoking --reveal with --lock-sha256. The digest checks detect changes relative to those independent records. Formatting and language differences can still suggest an arm.
 
 Score the final response per case. The capture preserves every turn for latency and provider usage. Citation completeness counts prespecified required evidence units supported by emitted citations divided by the total required units. Claim citation accuracy and mechanical citation validity have separate denominators. Count source-language excerpts with a localized prefix as fallback for language scoring. Keep raw responses, traces, private corpus and scores in approved restricted storage.
-
-## Promoted hardened harness files (`p03-blind-eval`)
-
-The following sanitized files were promoted from ignored private staging without private datasets, arm mappings, scores, credentials, or bank documents:
-
-- `run_three_arm_blind.py` (SHA-256: `5A20AE209126013EE0BD4E39185067A0376615B55F9355589930D0C16FF58B61`)
-- `test_three_arm_blind_harness.py` (SHA-256: `DE6BE27A39C409566A564FABE5ED3BA920F6427E50947E575D72CF355078EC4F`)
-
-Run mocked unit verification (zero paid calls, zero database required):
-
-```sh
-pytest -v evaluation/harness/test_three_arm_blind_harness.py
-```
