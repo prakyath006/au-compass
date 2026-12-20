@@ -1,131 +1,238 @@
 import { useEffect, useRef, useState } from 'react'
 
-async function pcmWave(clip: Blob) {
-  const sampleRate = 16000
-  const decoder = new OfflineAudioContext(1, 1, sampleRate)
-  const decoded = await decoder.decodeAudioData(await clip.arrayBuffer())
-  if (!decoded.length || decoded.duration > 20) throw new Error('Invalid audio duration')
-  const mixer = new OfflineAudioContext(1, decoded.length, sampleRate)
-  const track = mixer.createBufferSource()
-  track.buffer = decoded
-  track.connect(mixer.destination)
-  track.start()
-  const samples = (await mixer.startRendering()).getChannelData(0)
-  const wave = new ArrayBuffer(44 + samples.length * 2)
-  const header = new DataView(wave)
-  new Uint8Array(wave).set(new TextEncoder().encode('RIFF    WAVEfmt '))
-  new Uint8Array(wave).set(new TextEncoder().encode('data'), 36)
-  header.setUint32(4, wave.byteLength - 8, true)
-  header.setUint32(16, 16, true)
-  header.setUint16(20, 1, true)
-  header.setUint16(22, 1, true)
-  header.setUint32(24, sampleRate, true)
-  header.setUint32(28, sampleRate * 2, true)
-  header.setUint16(32, 2, true)
-  header.setUint16(34, 16, true)
-  header.setUint32(40, samples.length * 2, true)
-  for (let i = 0; i < samples.length; i++) {
-    header.setInt16(44 + i * 2, Math.round(Math.max(-1, Math.min(1, samples[i])) * 32767), true)
-  }
-  return new Blob([wave], { type: 'audio/wav' })
+type SpeechLang = 'en-IN' | 'hi-IN'
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string
 }
 
-export function VoiceInput({ api, language, onTranscript }: { api: string; language: 'en' | 'hi' | 'hinglish'; onTranscript: (text: string) => void }) {
+interface SpeechRecognitionResultLike {
+  isFinal: boolean
+  0: SpeechRecognitionAlternativeLike
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number
+  results: ArrayLike<SpeechRecognitionResultLike>
+}
+
+interface SpeechRecognitionErrorEventLike {
+  error: string
+}
+
+interface SpeechRecognitionLike {
+  lang: string
+  continuous: boolean
+  interimResults: boolean
+  maxAlternatives: number
+  processLocally?: boolean
+  onstart: (() => void) | null
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null
+  onend: (() => void) | null
+  start: () => void
+  stop: () => void
+  abort: () => void
+}
+
+interface SpeechRecognitionCtor {
+  new (): SpeechRecognitionLike
+  available?: (options: { langs: string[]; processLocally?: boolean }) => Promise<string>
+}
+
+function getSpeechCtor(): SpeechRecognitionCtor | null {
+  const w = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor
+    webkitSpeechRecognition?: SpeechRecognitionCtor
+  }
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null
+}
+
+function defaultSpeechLang(language: 'en' | 'hi' | 'hinglish'): SpeechLang {
+  return language === 'hi' ? 'hi-IN' : 'en-IN'
+}
+
+export function VoiceInput({
+  language,
+  onTranscript,
+}: {
+  language: 'en' | 'hi' | 'hinglish'
+  onTranscript: (text: string) => void
+}) {
+  const [speechLang, setSpeechLang] = useState<SpeechLang>(() => defaultSpeechLang(language))
+  const [listening, setListening] = useState(false)
+  const [needsConsent, setNeedsConsent] = useState(false)
   const [message, setMessage] = useState('')
-  const [recording, setRecording] = useState(false)
-  const [audio, setAudio] = useState<Blob | null>(null)
-  const [pending, setPending] = useState(false)
-  const active = useRef<MediaRecorder | null>(null)
-  const timer = useRef<number | undefined>(undefined)
-  const copy = {
-    en: ['Voice input', 'Stop', 'Transcribe', 'Listening… tap Stop when done.'],
-    hi: ['आवाज़ से पूछें', 'रोकें', 'लिप्यंतरण करें', 'सुन रहा है… पूरा होने पर रोकें।'],
-    hinglish: ['Voice input', 'Rokein', 'Transcribe karein', 'Sun raha hoon… complete hone par rokein.'],
-  }[language]
+  const [usingLocal, setUsingLocal] = useState<boolean | null>(null)
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
+
+  useEffect(() => {
+    if (!listening) setSpeechLang(defaultSpeechLang(language))
+  }, [language, listening])
 
   useEffect(() => () => {
-    window.clearTimeout(timer.current)
-    active.current?.stream.getTracks().forEach(track => track.stop())
+    try { recognitionRef.current?.abort() } catch { /* ignore */ }
   }, [])
 
-  function stop() {
-    if (active.current?.state === 'recording') active.current.stop()
-  }
-
-  async function start() {
-    setPending(true)
-    let stream: MediaStream | undefined
-    try {
-      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new Error()
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      const type = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus'].find(value => MediaRecorder.isTypeSupported(value))
-      if (!type) throw new Error()
-      const recorder = new MediaRecorder(stream, { mimeType: type })
-      const chunks: Blob[] = []
-      let size = 0
-      let exceeded = false
-      recorder.ondataavailable = event => {
-        size += event.data.size
-        if (size > 1_000_000) {
-          exceeded = true
-          stop()
-        } else if (event.data.size) chunks.push(event.data)
-      }
-      recorder.onstop = () => {
-        window.clearTimeout(timer.current)
-        recorder.stream.getTracks().forEach(track => track.stop())
-        setRecording(false)
-        setAudio(exceeded || !size ? null : new Blob(chunks, { type: type.split(';')[0] }))
-        setMessage(exceeded ? 'Recording was too long. Please type your question.' : 'Clip ready. Tap Transcribe to convert to text.')
-      }
-      active.current = recorder
-      setAudio(null)
-      recorder.start(250)
-      setRecording(true)
-      setMessage(copy[3])
-      timer.current = window.setTimeout(stop, 15_000)
-    } catch {
-      stream?.getTracks().forEach(track => track.stop())
-      setMessage('Microphone unavailable or permission denied. You can type below.')
-    } finally {
-      setPending(false)
+  function friendlyError(code: string): string {
+    switch (code) {
+      case 'not-allowed':
+      case 'service-not-allowed':
+        return 'Microphone permission denied. Allow access in your browser or type below.'
+      case 'audio-capture':
+        return 'No microphone detected. Check your device or type your question below.'
+      case 'no-speech':
+        return 'No speech detected. Tap the microphone and try again, or type below.'
+      case 'network':
+        return 'Browser speech service is unavailable. Please type your question below.'
+      case 'aborted':
+        return 'Voice input cancelled. You can try again or type below.'
+      case 'language-not-supported':
+        return `Selected language (${speechLang}) is unavailable in this browser. Switch language or type below.`
+      default:
+        return 'Voice input could not complete. Please type your question below.'
     }
   }
 
-  async function transcribe() {
-    if (!audio) return
-    setPending(true)
-    setMessage('Transcribing audio…')
+  function beginRecognition(ctor: SpeechRecognitionCtor, localOnly: boolean) {
     try {
-      const response = await fetch(`${api}/api/v1/voice`, { method: 'POST', body: await pcmWave(audio), signal: AbortSignal.timeout(15_000) })
-      const result = await response.json()
-      if (response.ok && result.status === 'transcribed' && typeof result.text === 'string') {
-        onTranscript(result.text)
-        setMessage('Transcribed. Review and send when ready.')
-      } else setMessage(result.status === 'transcription_unavailable' || result.status === 'audio_too_long'
-        ? 'Voice transcription could not process that clip. Please type instead.'
-        : 'Could not transcribe clearly. Please try again or type.')
+      const recognition = new ctor()
+      recognition.lang = speechLang
+      recognition.continuous = false
+      recognition.interimResults = true
+      recognition.maxAlternatives = 1
+      if (localOnly && 'processLocally' in recognition) {
+        recognition.processLocally = true
+      }
+      setUsingLocal(localOnly)
+      setNeedsConsent(false)
+      setMessage(
+        localOnly
+          ? `Listening locally (${speechLang})… speak now. Review before pressing Send.`
+          : `Listening via browser speech service (${speechLang})… review before pressing Send.`
+      )
+
+      recognition.onstart = () => setListening(true)
+
+      recognition.onresult = (event) => {
+        let finalText = ''
+        let interimText = ''
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const chunk = event.results[i]?.[0]?.transcript ?? ''
+          if (event.results[i]?.isFinal) finalText += chunk
+          else interimText += chunk
+        }
+        const combined = finalText.trim() || interimText.trim()
+        if (combined) {
+          // Populate composer only; never auto-submit.
+          onTranscript(combined)
+        }
+        if (finalText.trim()) {
+          setMessage('Transcript ready in the box below. Edit if needed, then press Send.')
+        }
+      }
+
+      recognition.onerror = (event) => {
+        setListening(false)
+        setMessage(friendlyError(event.error))
+      }
+
+      recognition.onend = () => {
+        setListening(false)
+        recognitionRef.current = null
+      }
+
+      recognitionRef.current = recognition
+      recognition.start()
     } catch {
-      setMessage('Voice input is not enabled in this demo. Please type your question.')
-    } finally {
-      setAudio(null)
-      setPending(false)
+      setListening(false)
+      setMessage('Could not start browser speech recognition. Please type your question below.')
     }
   }
 
-  return <div className="voice-control">
-    <button
-      type="button"
-      disabled={pending}
-      className={recording ? 'mic-button is-recording' : 'mic-button'}
-      aria-label={recording ? 'Stop recording' : 'Start recording'}
-      title={recording ? copy[1] : copy[0]}
-      onClick={recording ? stop : start}
-    >
-      <span className="mic-icon" aria-hidden="true" />
-      <span>{recording ? copy[1] : copy[0]}</span>
-    </button>
-    {audio && <button type="button" disabled={pending} onClick={transcribe} className="transcribe-chip">{copy[2]}</button>}
-    {message && <p className="voice-status" aria-live="polite">{message}</p>}
-  </div>
+  async function onMicClick() {
+    if (listening) {
+      try { recognitionRef.current?.stop() } catch { /* ignore */ }
+      setListening(false)
+      setMessage('Voice input stopped. Review your text and press Send.')
+      return
+    }
+
+    const ctor = getSpeechCtor()
+    if (!ctor) {
+      setMessage('Voice input is not supported in this browser (try Chrome or Edge). You can type below.')
+      return
+    }
+
+    // Prefer on-device recognition when browser exposes availability() and confirms local pack.
+    if (typeof ctor.available === 'function') {
+      try {
+        const status = await ctor.available({ langs: [speechLang], processLocally: true })
+        if (status === 'available') {
+          beginRecognition(ctor, true)
+          return
+        }
+      } catch {
+        // Fall through to explicit consent prompt — never silently switch to remote.
+      }
+    }
+
+    // Remote/browser-managed speech recognition requires explicit user disclosure and consent.
+    setNeedsConsent(true)
+    setMessage('')
+  }
+
+  function acceptRemoteConsent() {
+    const ctor = getSpeechCtor()
+    if (!ctor) {
+      setNeedsConsent(false)
+      setMessage('Voice input is not supported in this browser. You can type below.')
+      return
+    }
+    beginRecognition(ctor, false)
+  }
+
+  return (
+    <div className="voice-control">
+      <select
+        aria-label="Voice recognition language"
+        className="voice-lang-select"
+        value={speechLang}
+        disabled={listening}
+        onChange={event => {
+          setSpeechLang(event.target.value as SpeechLang)
+          setNeedsConsent(false)
+        }}
+      >
+        <option value="en-IN">en-IN</option>
+        <option value="hi-IN">hi-IN</option>
+      </select>
+      <button
+        type="button"
+        className={listening ? 'mic-button is-recording' : 'mic-button'}
+        aria-label={listening ? 'Stop voice input' : 'Start voice input'}
+        aria-pressed={listening}
+        title={listening ? 'Stop listening' : 'Speak into browser (never uploaded to AU Compass)'}
+        onClick={() => { void onMicClick() }}
+      >
+        <span className="mic-icon" aria-hidden="true" />
+        <span>{listening ? 'Stop' : 'Voice'}</span>
+      </button>
+      {needsConsent && (
+        <div className="voice-consent" role="dialog" aria-label="Voice privacy notice">
+          <span>
+            On-device recognition is unavailable for {speechLang} in this browser. Your browser&apos;s built-in speech
+            service may process audio externally (AU Compass never receives audio). Do not speak PAN, account numbers, PINs, or OTPs.
+          </span>
+          <button type="button" className="transcribe-chip" onClick={acceptRemoteConsent}>Allow &amp; Listen</button>
+          <button type="button" className="chip-button" onClick={() => setNeedsConsent(false)}>Cancel</button>
+        </div>
+      )}
+      {message && (
+        <p className="voice-status" aria-live="polite" data-local={usingLocal === null ? undefined : String(usingLocal)}>
+          {message}
+        </p>
+      )}
+    </div>
+  )
 }

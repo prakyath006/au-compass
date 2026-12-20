@@ -59,7 +59,6 @@ const copyByLang: Record<Language, {
   },
 }
 
-const voiceEnabled = import.meta.env.VITE_ENABLE_VOICE_INPUT === 'true'
 const parameters = new URLSearchParams(location.search)
 const embedded = parameters.get('embed') === '1'
 if (embedded && window.parent !== window) {
@@ -417,7 +416,7 @@ function App() {
             <textarea ref={input} id="question" value={question} maxLength={500} required
               placeholder={activePrompt} onKeyDown={onKeyDown} onChange={event => setQuestion(event.target.value)} rows={1} />
             <div className="composer-actions">
-              {api !== null && voiceEnabled && <VoiceInput api={api} language={display} onTranscript={setQuestion} />}
+              {api !== null && <VoiceInput language={display} onTranscript={setQuestion} />}
               <button type="submit" className="primary-button ask-button" aria-label={display === 'hi' ? 'कम्पास से पूछें' : display === 'hinglish' ? 'Compass se poochhein' : 'Ask Compass'} disabled={!question.trim() || loading || api === null}>{copy.ask} <span className="send-icon" aria-hidden="true" /></button>
             </div>
           </form>
@@ -570,7 +569,7 @@ function App() {
               <textarea ref={input} id="question" aria-describedby="question-hint" value={question} maxLength={500} required
                 placeholder={activePrompt} onKeyDown={onKeyDown} onChange={event => setQuestion(event.target.value)} rows={2} />
               <div className="composer-actions">
-                {api !== null && voiceEnabled && <VoiceInput api={api} language={display} onTranscript={setQuestion} />}
+                {api !== null && <VoiceInput language={display} onTranscript={setQuestion} />}
                 <button type="submit" className="primary-button ask-button" aria-label={display === 'hi' ? 'कम्पास से पूछें' : display === 'hinglish' ? 'Compass se poochhein' : 'Ask Compass'} disabled={!question.trim() || loading || api === null}>{copy.ask} <span className="send-icon" aria-hidden="true" /></button>
               </div>
             </form>

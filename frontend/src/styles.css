@@ -354,3 +354,29 @@ blockquote { border-left: 2px solid #ac84c7; padding-left: 10px; margin: 6px 0 8
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+.voice-lang-select {
+  height: 36px;
+  padding: 0 8px;
+  border: 1px solid #d7d2e4;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #2c1e4a;
+  font: inherit;
+  font-size: 0.82rem;
+}
+
+.voice-consent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid #d9b88c;
+  border-radius: 10px;
+  background: #fff9f0;
+  color: #3a2d1b;
+  font-size: 0.82rem;
+  line-height: 1.35;
+}
