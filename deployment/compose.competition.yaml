@@ -1,0 +1,8 @@
+# Apply last for the competition demo and private rehearsal.
+services:
+  backend:
+    environment: &competition_runtime
+      COMPASS_ENABLE_QUERY_NORMALIZATION: "false"
+      COMPASS_PROVIDER_RETRIES: "0"
+  worker:
+    environment: *competition_runtime

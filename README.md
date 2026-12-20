@@ -34,7 +34,7 @@ AU Compass answers banking product questions from versioned evidence. The custom
 
 ## Development status
 
-The public setup uses synthetic sources. The private AWS rehearsal verified a four-source offline AU Bank release with 175 evidence chunks and four reviewed executable rules. Approved evidence has a 24-hour capture freshness window. The bank release requires manual recapture and review. The independent three-arm comparison remains pending independent review and an eligible release. See the [implementation status](docs/implementation-status.md), [offline capture setup](data/README.md), and [development benchmark](evaluation/reports/live-product/OFFLINE_BANK_BENCHMARK.md).
+The public setup uses synthetic sources. The private AWS rehearsal verified a four-source offline AU Bank release with 175 evidence chunks and four reviewed executable rules. Approved evidence has a 24-hour capture freshness window. The bank release requires manual recapture and review. The [fresh three-arm held-out comparison](evaluation/reports/p0-2/FINAL_COMPARATIVE.md) used blinded, AI-assisted adjudication. The controlled competition demo selects normalization OFF. See the [implementation status](docs/implementation-status.md), [offline capture setup](data/README.md), and [development benchmark](evaluation/reports/live-product/OFFLINE_BANK_BENCHMARK.md).
 
 ## Run locally
 

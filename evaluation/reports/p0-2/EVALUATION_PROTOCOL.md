@@ -3,6 +3,8 @@
 **Branch:** `recovery/answer-quality-p0` | **Status:** Free validation completed; live evaluation **not yet executed**.  
 **Rule:** Do **not** modify, overwrite, or tune against the locked comparative benchmark or any future blind holdout set.
 
+The original protocol below belongs to the P0.2 preparation milestone. The later [P0.3 final comparative report](FINAL_COMPARATIVE.md) records the completed capture, locked results and adjudication limitations.
+
 ## 1. Required Separated Metrics
 
 Every comparative evaluation must report these metrics **separately** (never collapse `status=answered` into correctness, and never report unverified prose as multilingual pass):

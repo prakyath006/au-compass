@@ -5,7 +5,8 @@
 - The private bank corpus has four approved sources, 175 evidence chunks and four reviewed executable rules. The December 20 recaptures passed source and financial evidence comparison and were activated on the isolated local deployment. All 175 verified vectors and four original rule approvals were reused. Coverage excludes the unapproved charges documents and unsupported FAQ tables. AWS remains on its previous deployment until the private restart and refresh are authorised.
 - The offline recapture command prepares timestamped, hash-pinned batches and emits an evidence diff for review. The worker can reuse existing reviews and vectors when the persisted evidence is identical. Material changes require review before the publish role can activate a new release.
 - The private Mumbai rehearsal exercised the customer assistant, Knowledge Operations and widget. The rehearsal uses SSM access and a single host. Public HTTPS remains subject to organiser permission.
-- The earlier offline banking benchmark is team-reviewed development evidence. The separate 30-case comparison is awaiting independent review and release compatibility verification. Aggregate results for that comparison are unavailable.
+- The competition candidate branches directly from frozen answer-engine checkpoint `54da050be003e562abb183be594f6f27d0724380`. The candidate retains the frontend, deployment and recovery history already merged through `main`. The competition overlay pins normalization OFF and provider retries to zero.
+- The fresh 30-case held-out comparison captured 90 final responses with blinded, AI-assisted adjudication and no independent human review. Compass OFF scored 15/30 on semantic correctness, 9/21 on answerable cases, and 17/31 on citation completeness. It correctly abstained on 3/3 unsupported cases and refused 2/3 security cases. The conventional vector baseline and Compass ON each scored 17/30 on semantic correctness. See the [locked comparative results and limitations](../evaluation/reports/p0-2/FINAL_COMPARATIVE.md).
 
 ## G0 verified locally
 
@@ -41,11 +42,11 @@ The approved full-corpus inventory, production refresh service, approved interpr
 
 The G4 approved-inventory path reuses the scoped crawler and separates raw indexing from typed proposals. Simple HTML and PDF tables preserve exact locators. New categories within the typed schema come from the manifest, and review gates apply to proposals from both deterministic extraction and configured models. Transitive invalidation and a 24-hour freshness limit protect stale evidence across retrieval and execution. PostgreSQL shares bounded session context, and the operations API enforces separate monitoring, refresh, review and publication roles.
 
-The hardened release Compose configuration was exercised on loopback with PostgreSQL and pgvector. The Mumbai deployment plan and infrastructure template are prepared. No AWS deployment, authorised AU Bank source ingestion, paid canary, signed-off bank policy or final held-out evaluation has run. See the [G4 report](../evaluation/reports/g4/REPORT.md) and [integration dependencies](g4-integration.md).
+The hardened release Compose configuration was exercised on loopback with PostgreSQL and pgvector. The Mumbai deployment plan and infrastructure template are prepared. The G4 milestone preceded the private AWS rehearsal, approved source intake and later paid evaluation. Bank policy sign-off for customer deployment remains pending. See the [G4 report](../evaluation/reports/g4/REPORT.md) and [integration dependencies](g4-integration.md).
 
 ## G5A evaluation preparation
 
-The pinned comparative runner, reviewer template and split audit are ready for local rehearsal and later authorised evaluation. Development cases, adversarial evidence tests, isolated load and the knowledge lifecycle replay ran against the local stack. AU Compass’s live banking accuracy and both live baselines remain unmeasured. See the [G5A preparation report](../evaluation/reports/g5/PREPARATION_REPORT.md).
+The pinned comparative runner, reviewer template and split audit are ready for local rehearsal and later authorised evaluation. Development cases, adversarial evidence tests, isolated load and the knowledge lifecycle replay ran against the local stack. This preparation milestone preceded the [fresh three-arm evaluation](../evaluation/reports/p0-2/FINAL_COMPARATIVE.md). See the [G5A preparation report](../evaluation/reports/g5/PREPARATION_REPORT.md).
 
 ## Consolidated release candidate (`feature/final-integration`)
 
@@ -81,4 +82,4 @@ Extends `e2b53d6` into a complete interactive conversational banking product bac
 
 See the [live product readiness report](../evaluation/reports/live-product/REPORT.md).
 
-Authorised AU Bank sitemap inventory, human banking policy sign-off, live competitive G5 benchmarks, and AWS infrastructure provisioning remain pending. See the [live integration runbook](../LIVE_INTEGRATION_RUNBOOK.md).
+Full-bank inventory approval, independent human review, bank policy sign-off and approval to restart or update the private AWS rehearsal remain pending. See the [live integration runbook](../LIVE_INTEGRATION_RUNBOOK.md).
