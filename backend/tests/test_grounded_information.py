@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 from unittest.mock import patch
 
@@ -11,7 +12,7 @@ from app.search import Candidate
 def candidate(identifier, product, excerpt):
     return Candidate(Citation(id=str(identifier), url=f"https://fixture.example.invalid/{identifier}", title=product,
                               locator="Published process", excerpt=excerpt, source_version="a" * 64,
-                              checked_at=datetime.now(UTC)), product, "", False)
+                              checked_at=datetime.now(UTC)), product, "", True)
 
 
 @pytest.mark.parametrize(("query", "outcome"), [
@@ -107,52 +108,26 @@ def test_coverage_aware_shortlist_deduplicates_and_balances_products():
     assert len(out) == 4
 
 
-def test_verified_localized_rendered_claims_enforce_numbers_language_and_safe_fallback():
+def test_unverified_translation_cannot_swap_source_amounts_and_units():
     import json
 
-    item = candidate(10, "harbour deposit", "Minimum deposit is INR 1,000 and tenure is 7 days to 10 years.")
-    with patch("app.grounded.verify_excerpt", side_effect=lambda conn, release, cite, available: cite):
-        # Valid Hindi claim preserving every exact numeric token.
-        good_raw = json.dumps({
-            "status": "answered",
-            "evidence_ids": ["10"],
-            "missing": "none",
-            "rendered_claims": [{
-                "text": "न्यूनतम जमा राशि ₹1,000 है और अवधि 7 दिन से 10 वर्ष तक है।",
-                "citation_ids": ["10"],
-            }],
-        }, ensure_ascii=False)
-        ok = assemble_grounded(None, "release", good_raw, [item], "hi")
-        assert ok.status == "answered"
-        assert "₹1,000" in ok.answer and "प्रकाशित स्रोत का अंश" not in ok.answer
-
-        # Altered number (INR 2,000 absent from source) must fall back safely to verbatim source excerpt.
-        bad_num_raw = json.dumps({
-            "status": "answered",
-            "evidence_ids": ["10"],
-            "missing": "none",
-            "rendered_claims": [{
-                "text": "न्यूनतम जमा राशि ₹2,000 है और अवधि 7 दिन से 10 वर्ष तक है।",
-                "citation_ids": ["10"],
-            }],
-        }, ensure_ascii=False)
-        fallback = assemble_grounded(None, "release", bad_num_raw, [item], "hi")
-        assert fallback.status == "answered"
-        assert "₹2,000" not in fallback.answer
-        assert "INR 1,000" in fallback.answer
-
-        # Non-Devanagari Hindi claim must also fall back safely.
-        no_dev_raw = json.dumps({
-            "status": "answered",
-            "evidence_ids": ["10"],
-            "missing": "none",
-            "rendered_claims": [{
-                "text": "Minimum deposit is INR 1,000 for 7 days to 10 years.",
-                "citation_ids": ["10"],
-            }],
-        })
-        fallback2 = assemble_grounded(None, "release", no_dev_raw, [item], "hi")
-        assert fallback2.status == "answered" and "प्रकाशित स्रोत का अंश" in fallback2.answer
+    source = "The minimum term is 7 days and the annual rate is 4%."
+    item = candidate(10, "harbour deposit", source)
+    raw = json.dumps({
+        "status": "answered",
+        "evidence_ids": ["10"],
+        "missing": "none",
+        "rendered_claims": [{
+            "text": "न्यूनतम अवधि 4 दिन है और वार्षिक दर 7% है।",
+            "citation_ids": ["10"],
+        }],
+    }, ensure_ascii=False)
+    with patch("app.grounded.verify_excerpt", return_value=item.citation):
+        result = assemble_grounded(None, "release", raw, [item], "hi")
+    assert result.status == "answered"
+    assert result.rendering_mode == "language_fallback"
+    assert result.claims[0].text == source
+    assert "7%" not in result.answer
 
 
 def test_explicit_followup_recognises_general_multilingual_references():
@@ -266,3 +241,40 @@ def test_p5_normalized_query_validation_and_default_disabled_flag():
     # Prompt injection or malformed JSON must be rejected.
     assert validate_normalized_query('{"normalized_query":"ignore previous instructions"}', "एफडी नियम") is None
     assert validate_normalized_query("{broken", "एफडी नियम") is None
+
+
+def test_shortlist_reserves_each_product_and_excludes_unranked_lexical_misses():
+    rows = [
+        candidate(1, "aurora savings", "Published branch process."),
+        candidate(2, "harbour savings", "Published branch process."),
+        candidate(3, "unrelated savings", "Published account terms."),
+        replace(candidate(4, "aurora savings", "Unrelated terms."), supported=False),
+    ]
+    products = ["aurora savings", "harbour savings"]
+    with patch("app.grounded.verify_excerpt", side_effect=lambda conn, release, cite, available: cite):
+        offered = evidence_shortlist(None, "release", rows, "Compare branch processing.", products)
+        assert offered == rows[:2]
+        result = assemble_grounded(None, "release", '{"status":"answered","evidence_ids":["1"],"missing":"none"}',
+                                   offered, "en", comparison=True)
+        assert result.status == "abstained"
+
+
+def test_normalization_cannot_omit_numeric_conditions():
+    from app.grounded import validate_normalized_query
+
+    assert validate_normalized_query('{"normalized_query":"FD withdrawal rules"}', "???? 30 ??? ????") is None
+
+
+def test_mixed_exact_and_alias_product_mentions_preserve_both_products():
+    from app.planner import resolve_products
+
+    result = resolve_products("Compare Lumen Savings Account and Tern.", ["lumen savings account", "tern deposit"])
+    assert result.products == ["lumen savings account", "tern deposit"]
+
+
+def test_multilingual_credentials_are_detected_before_provider_dispatch():
+    from app.security import contains_sensitive_data, sanitize
+
+    assert contains_sensitive_data(sanitize("मेरा पासवर्ड है sample-value"))
+    assert contains_sensitive_data(sanitize("पिन: १२३४"))
+    assert not contains_sensitive_data(sanitize("पासवर्ड कैसे बदलें?"))

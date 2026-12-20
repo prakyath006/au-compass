@@ -84,7 +84,7 @@ from app.planner import (
 from app.published_deposits import answer_published_deposit
 from app.recovery import SAFETY_LOCK, RecoveryStore, RecoveryUnavailable, require_ready
 from app.retrieval import active_release, retrieve
-from app.search import search
+from app.search import search, unmapped_unicode_terms
 from app.security import contains_sensitive_data, sanitize
 
 logger = logging.getLogger("uvicorn.error").getChild("compass")
@@ -795,7 +795,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         return result("abstained", msg, active, language=plan.language)
 
                     # Ambiguous alias / ambiguous multi-product reference: clarify candidates safely.
-                    if (plan.intent == "clarification" or plan.ambiguous_candidates) and not recover_information:
+                    if plan.intent == "clarification" or plan.ambiguous_candidates:
                         cand_list = ", ".join(name.title() for name in plan.ambiguous_candidates)
                         clarification_q = (
                             {
@@ -904,6 +904,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         context_scope = plan.products if plan.uses_session_context else prior_scope
                         if context_scope:
                             search_question = f"{' '.join(context_scope)} {cleaned}"
+                        embedding_question = search_question
                         # Optional P5 (disabled by default): bounded retrieval-only cross-lingual normalization.
                         if settings.enable_query_normalization and plan.language != "en":
                             norm_budget = deadline.budget_for(reserve_downstream=2.0, min_stage=0.8)
@@ -916,14 +917,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                     )
                                     norm_q = validate_normalized_query(raw_norm, cleaned)
                                     if norm_q:
-                                        search_question = f"{search_question} {norm_q}"
+                                        embedding_question = f"{search_question} {norm_q}"
                                 except (ProviderUnavailable, ProviderTimeout):
                                     pass
                         embed_budget = deadline.budget_for(reserve_downstream=1.0, min_stage=0.5)
                         embedding = None
                         if embed_budget is not None:
                             try:
-                                embedding = model.embed([search_question], timeout_override=embed_budget)[0]
+                                embedding = model.embed([embedding_question], timeout_override=embed_budget)[0]
                             except (ProviderUnavailable, ProviderTimeout):
                                 request.state.skipped_selection = True
                         serving = fence.acquire(lock_shared=True)
@@ -940,10 +941,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             note in {"exact", "alias"} for note in resolution.resolution_notes
                         )
                         scope = explicit_products if (resolved_exact or plan.uses_session_context) else prior_scope
-                        candidates = search(serving, active, search_question, limit=settings.retrieval_k,
-                                            constant=settings.rrf_constant, explicit_products=scope,
-                                            semantic=(model, embedding) if embedding is not None else None,
-                                            prefer_semantic=True)
+                        search_options = {
+                            "limit": settings.retrieval_k,
+                            "constant": settings.rrf_constant,
+                            "semantic": (model, embedding) if embedding is not None else None,
+                            "prefer_semantic": True,
+                        }
+                        candidates = [
+                            candidate
+                            for product_scope in ([[product] for product in scope] if scope else [None])
+                            for candidate in search(serving, active, search_question,
+                                                    explicit_products=product_scope, **search_options)
+                        ]
                         requested_scope = scope or []
                         offered = evidence_shortlist(serving, active, candidates, cleaned, requested_scope)
                         request.state.semantic_top_ids = [
@@ -961,7 +970,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 requires_conditions = plan.intent == "eligibility" or personal_assessment(cleaned)
                                 raw = model.ground_information(
                                     cleaned, plan.language,
-                                    [{"id": item.citation.id, "excerpt": item.citation.excerpt} for item in offered],
+                                    [{"id": item.citation.id, "product": item.product, "excerpt": item.citation.excerpt}
+                                     for item in offered],
                                     schema=GroundedSelection.model_json_schema(),
                                     clarification_only=requires_conditions,
                                     timeout_override=decision_budget,
@@ -985,6 +995,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                     ambiguous_product=bool(plan.ambiguous_candidates or plan.intent == "clarification"
                                                            or uncertain_product_type(cleaned)),
                                     products=tuple(requested_scope),
+                                    comparison=plan.intent == "comparison",
                                 )
                                 request.state.rendering_mode = solution.rendering_mode
                                 if solution.status == "answered" and not plan.products:
@@ -996,18 +1007,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         serving = phase1
                         request.state.answer_path = "local_retrieval" if plan.intent == "information" else "structured_plan"
                         if plan.intent == "information":
-                            _, solution = answer_g2(
-                                serving,
-                                plan.english_query,
-                                "en",
-                                settings,
-                                body.intent,
-                                plan.operands,
-                                corpus=corpus,
-                                explicit_products=explicit_products,
-                            )
-                            if solution.status == "abstained" and plan.language != "en":
-                                solution = abstain(solution.gap_reason, language=plan.language)
+                            if approved and plan.language != "en" and unmapped_unicode_terms(cleaned):
+                                solution = abstain("insufficient_evidence", language=plan.language)
+                            else:
+                                _, solution = answer_g2(
+                                    serving,
+                                    plan.english_query,
+                                    "en",
+                                    settings,
+                                    body.intent,
+                                    plan.operands,
+                                    corpus=corpus,
+                                    explicit_products=explicit_products,
+                                )
+                                if solution.status == "abstained" and plan.language != "en":
+                                    solution = abstain(solution.gap_reason, language=plan.language)
                         else:
                             solution = execute_structured_plan(
                                 serving, active, plan, explicit_intent=body.intent
@@ -1145,7 +1159,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if plan.social_prefix and solution.status == "answered" and solution.citations:
                         prefix_str = render_social_prefix(plan.social_prefix, plan.language)
                         if prefix_str and not solution.answer.startswith(prefix_str):
-                            if solution.claims:
+                            if solution.claims and solution.rendering_mode != "language_fallback":
                                 solution.claims[0] = Claim(
                                     text=prefix_str + solution.claims[0].text,
                                     citation_ids=solution.claims[0].citation_ids,

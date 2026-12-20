@@ -320,6 +320,9 @@ class ModelAdapter:
                     self.engine, self.corpus, est, self.settings.model_spend_limit_usd
                 )
             except BudgetExceeded as error:
+                logger.warning(json.dumps({
+                    "event": "provider_budget_denied", "corpus": self.corpus, "call_type": call_type,
+                }))
                 raise ProviderUnavailable(str(error)) from None
         call = Usage(requests=1, speech_requests=int(call_type == "transcription"))
         started = perf_counter()
@@ -666,9 +669,7 @@ class ModelAdapter:
             "select evidence for both sides or abstain. For a personal assessment with a missing condition, "
             "choose clarification and the specific missing condition supported by the excerpts. "
             "If clarification_only is true, choose clarification or abstained. For answered, set missing to none. "
-            "For language 'hi' or 'hinglish', populate rendered_claims with faithful translations/renderings preserving "
-            "every exact number, date, percentage, currency, condition, negation and product name with its citation_ids; "
-            "for 'en', leave rendered_claims empty."
+            "Leave rendered_claims empty. The application quotes the original passages."
         )
         payload = json.dumps({"question": query, "language": language, "clarification_only": clarification_only,
                               "evidence": excerpts}, ensure_ascii=False)

@@ -73,59 +73,7 @@ _GENERIC_MODIFIER_WORDS = frozenset({
     "wala", "wali", "wale", "mera", "meri", "mere", "apna", "apni", "ko", "ke", "ki", "ka",
     "for", "the", "a", "an", "my", "our", "your", "this", "that",
 })
-_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 _NUMERIC_TOKEN_RE = re.compile(r"\d+(?:,\d+)*(?:\.\d+)?")
-
-# Parity guards for localized free-form rendering: if the English source contains
-# a material polarity/threshold/exception/temporal/modality qualifier, the rendered
-# Hindi or Hinglish claim must preserve a corresponding marker.
-_SEMANTIC_PARITY_RULES: tuple[tuple[str, re.Pattern[str], re.Pattern[str]], ...] = (
-    (
-        "negation",
-        re.compile(r"\b(?:no|not|never|none|without|cannot|can't|won't|neither|nor|prohibited|unavailable|disallowed)\b", re.I),
-        re.compile(r"(?:नहीं|न\b|बिना|मना|निषिद्ध|अनुपलब्ध|नही|\bnahi\b|\bnahin\b|\bna\b|\bbina\b|\bno\b|\bnot\b|\bnever\b|\bwithout\b|\bcannot\b)", re.I),
-    ),
-    (
-        "exception",
-        re.compile(r"\b(?:except|unless|irrespective|subject to|provided(?:\s+that)?|excluding|other than)\b", re.I),
-        re.compile(r"(?:सिवाय|बशर्ते|छोड़कर|अधीन|बावजूद|अलावा|जब तक|\bexcept\b|\bunless\b|\bsiwaye\b|\bsiwa\b|\bbasharte\b|\bbawajood\b|\bprovided\b|\bsubject to\b|\bexcluding\b)", re.I),
-    ),
-    (
-        "minimum",
-        re.compile(r"\b(?:minimum|at least|min\.)\b", re.I),
-        re.compile(r"(?:न्यूनतम|कम से कम|\bminimum\b|\bmin\b|\bkam se kam\b|\bat least\b)", re.I),
-    ),
-    (
-        "maximum",
-        re.compile(r"\b(?:maximum|at most|up to|upto|capped|cap of|max\.)\b", re.I),
-        re.compile(r"(?:अधिकतम|ज़्यादा से ज़्यादा|ज्यादा से ज्यादा|तक\b|\bmaximum\b|\bmax\b|\bzyada se zyada\b|\bup to\b|\bupto\b|\bat most\b|\bcapped\b)", re.I),
-    ),
-    (
-        "before",
-        re.compile(r"\b(?:before|prior to|earlier than)\b", re.I),
-        re.compile(r"(?:पहले|पूर्व|\bbefore\b|\bprior\b|\bpehle\b)", re.I),
-    ),
-    (
-        "after",
-        re.compile(r"\b(?:after|post|subsequent to|following)\b", re.I),
-        re.compile(r"(?:बाद|पश्चात|\bafter\b|\bpost\b|\bbaad\b)", re.I),
-    ),
-    (
-        "optional",
-        re.compile(r"\b(?:optional|may choose|at your choice|voluntary)\b", re.I),
-        re.compile(r"(?:वैकल्पिक|ऐच्छिक|चयन|इच्छा|\boptional\b|\bchoice\b|\bchunaav\b|\bmay choose\b)", re.I),
-    ),
-    (
-        "mandatory",
-        re.compile(r"\b(?:mandatory|must|compulsory)\b", re.I),
-        re.compile(r"(?:अनिवार्य|आवश्यक|ज़रूरी|जरूरी|चाहिए|\bmandatory\b|\bmust\b|\bzaroori\b|\bzaruri\b|\bcompulsory\b)", re.I),
-    ),
-    (
-        "conditional",
-        re.compile(r"\b(?:only if|as long as|in case|when applicable)\b", re.I),
-        re.compile(r"(?:केवल|तभी|यदि|अगर|बशर्ते|स्थिति में|\bif\b|\bonly\b|\bsirf\b|\bagar\b|\btabhi\b|\bin case\b)", re.I),
-    ),
-)
 
 _REQ_SPLIT_RE = re.compile(r"[?;]|\b(?:and also|and|also|as well as|versus|vs\.?|compare|aur|tatha)\b|और|तथा", re.I)
 _REQ_STOPWORDS = frozenset({
@@ -244,8 +192,7 @@ def validate_normalized_query(raw_json: str, original_query: str) -> str | None:
         return None
     if contains_model_instructions(norm) or contains_sensitive_data(norm):
         return None
-    # Normalization may never introduce numeric values absent from the user query.
-    if not _normalise_numbers(norm).issubset(_normalise_numbers(original_query)):
+    if _normalise_numbers(norm) != _normalise_numbers(original_query):
         return None
     return norm
 
@@ -281,44 +228,6 @@ def _normalise_numbers(text: str) -> set[str]:
     return {tok.replace(",", "") for tok in _NUMERIC_TOKEN_RE.findall(text)}
 
 
-def _validate_rendered_claims(
-    rendered: list[RenderedClaim],
-    offered_by_id: dict[str, Candidate],
-    allowed_ids: set[str],
-    language: str,
-) -> list[Claim] | None:
-    """Validate localized free-form claims conservatively; fail back to verbatim excerpt on any gap.
-
-    NOTE: Numeric, single-source, length, and qualifier-parity checks reduce silent financial
-    distortion risk but do NOT establish complete formal semantic equivalence.
-    """
-    if not rendered or language == "en":
-        return None
-    verified: list[Claim] = []
-    for item in rendered:
-        # Require single-source binding so numbers/conditions cannot migrate across products or pages.
-        if len(item.citation_ids) != 1 or item.citation_ids[0] not in allowed_ids:
-            return None
-        source_excerpt = offered_by_id[item.citation_ids[0]].citation.excerpt
-        clean_text = item.text.strip()
-        if not clean_text or contains_model_instructions(clean_text) or contains_sensitive_data(clean_text):
-            return None
-        if language == "hi" and not _DEVANAGARI_RE.search(clean_text):
-            return None
-        # Reject bloated paraphrases likely carrying unsupported additional claims.
-        if len(clean_text) > max(220, int(len(source_excerpt) * 1.45)):
-            return None
-        # Every numeric token in the rendered claim must exist verbatim in its single cited source.
-        if not _normalise_numbers(clean_text).issubset(_normalise_numbers(source_excerpt)):
-            return None
-        # Material polarity, threshold, temporal, exception, and modality parity check.
-        for _, src_pat, tgt_pat in _SEMANTIC_PARITY_RULES:
-            if src_pat.search(source_excerpt) and not tgt_pat.search(clean_text):
-                return None
-        verified.append(Claim(text=clean_text, citation_ids=list(item.citation_ids)))
-    return verified or None
-
-
 def _extract_requirements(question: str) -> list[set[str]]:
     """Split a multi-part question into distinct lexical requirement clauses."""
     clauses = _REQ_SPLIT_RE.split(normalize_banking_language(question).casefold())
@@ -345,20 +254,24 @@ def evidence_shortlist(conn, release: str, candidates: list[Candidate], question
     target_cap = MAX_SHORTLIST_EXCERPTS if is_multipart else 3
 
     eligible: list[Candidate] = []
-    seen_bodies: set[str] = set()
+    seen_bodies: set[tuple[str, str]] = set()
     for candidate in candidates:
         citation = candidate.citation
+        if products and candidate.product not in products:
+            continue
+        if not (candidate.supported or candidate.semantic_rank is not None):
+            continue
         if len(citation.excerpt) > MAX_EXCERPT_CHARS or contains_model_instructions(citation.excerpt):
             continue
         norm_body = " ".join(citation.excerpt.casefold().split())
-        if norm_body in seen_bodies:
+        if (candidate.product, norm_body) in seen_bodies:
             continue
         if exact_value and not _SOURCE_VALUE.search(citation.excerpt):
             continue
         if topics and not all(topic.search(citation.locator + " " + citation.excerpt) for topic in topics):
             continue
         if verify_excerpt(conn, release, citation, available):
-            seen_bodies.add(norm_body)
+            seen_bodies.add((candidate.product, norm_body))
             eligible.append(candidate)
 
     if not eligible:
@@ -386,6 +299,12 @@ def evidence_shortlist(conn, release: str, candidates: list[Candidate], question
     if semantic_eligible:
         best_semantic = min(semantic_eligible, key=lambda c: c.semantic_rank)  # type: ignore[arg-type]
         _try_add(best_semantic)
+
+    for product in products:
+        if any(item.product == product for item in selected):
+            continue
+        if not any(_try_add(item) for item in eligible if item.product == product):
+            return []
 
     # Stage 1: Greedily cover each distinct requirement clause with the best-matching eligible candidate.
     if len(requirements) >= 2:
@@ -415,26 +334,20 @@ def evidence_shortlist(conn, release: str, candidates: list[Candidate], question
         buckets.keys(),
         key=lambda k: (0 if k[0] in products else 1, -len(buckets[k])),
     )
-    depth = 0
-    while len(selected) < target_cap:
-        added_this_round = False
+    for depth in range(max(map(len, buckets.values()))):
         for key in ordered_keys:
             items = buckets[key]
             if depth < len(items):
-                if _try_add(items[depth]):
-                    added_this_round = True
-                    if len(selected) >= target_cap:
-                        break
-        if not added_this_round:
-            break
-        depth += 1
+                _try_add(items[depth])
+            if len(selected) >= target_cap:
+                return selected
 
     return selected
 
 
 def assemble_grounded(conn, release: str, raw: str, offered: list[Candidate], language: str,
                       *, clarification_only: bool = False, ambiguous_product: bool = False,
-                      products: tuple[str, ...] = ()) -> Answer:
+                      products: tuple[str, ...] = (), comparison: bool = False) -> Answer:
     try:
         choice = GroundedSelection.model_validate_json(raw)
     except ValidationError:
@@ -446,6 +359,8 @@ def assemble_grounded(conn, release: str, raw: str, offered: list[Candidate], la
         return abstain("insufficient_evidence", language=language)
     available = frozenset(map(int, offered_by_id))
     picks = [offered_by_id[key] for key in choice.evidence_ids]
+    if products and any(candidate.product not in products for candidate in picks):
+        return abstain("insufficient_evidence", language=language)
     citations = [candidate.citation for candidate in picks]
     if any(not verify_excerpt(conn, release, citation, available) for citation in citations):
         return abstain("citation_verification_failed", language=language)
@@ -462,17 +377,13 @@ def assemble_grounded(conn, release: str, raw: str, offered: list[Candidate], la
         return Answer("clarification", question, citations, clarification=question, gap_reason="missing_assessment_fields")
     if choice.missing != "none" or clarification_only or ambiguous_product:
         return abstain("insufficient_evidence", language=language)
-    if set(products) - {item.product for item in picks}:
+    picked_products = {item.product for item in picks}
+    if set(products) - picked_products:
+        return abstain("insufficient_evidence", language=language)
+    if comparison and len(picked_products - {""}) < 2:
         return abstain("insufficient_evidence", language=language)
 
-    # Prefer conservatively validated localized claims for Hindi/Hinglish;
-    # otherwise fail safely to verbatim source excerpt and classify honestly as language_fallback.
-    allowed_ids = set(choice.evidence_ids)
-    localized = _validate_rendered_claims(choice.rendered_claims, offered_by_id, allowed_ids, language)
-    if localized is not None:
-        return Answer("answered", "\n\n".join(claim.text for claim in localized), citations, localized,
-                      rendering_mode="verified_localized")
-
+    # Financial conditions, values and units are preserved by quoting the verified source.
     claims = []
     for citation in citations:
         body = citation.excerpt

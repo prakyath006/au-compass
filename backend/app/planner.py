@@ -423,18 +423,16 @@ def resolve_products(
     normalized_query = _normalize_text(query)
     query_words = normalized_query.split()
     exact_matches: list[tuple[int, str]] = []
+    alias_query = list(normalized_query)
     for name in catalog:
         norm_name = _normalize_text(name)
         if not norm_name:
             continue
-        match = re.search(rf"\b{re.escape(norm_name)}\b", normalized_query)
-        if match:
+        for match in re.finditer(rf"\b{re.escape(norm_name)}\b", normalized_query):
             exact_matches.append((match.start(), name))
+            alias_query[match.start():match.end()] = " " * len(match.group())
 
-    if exact_matches:
-        exact_matches.sort(key=lambda item: item[0])
-        ordered = list(dict.fromkeys(name for _, name in exact_matches))
-        return EntityResolution(products=ordered, resolution_notes=["exact"])
+    unmatched_query = "".join(alias_query)
 
     # Build database-driven token/alias index dynamically from active release products.
     alias_owners: dict[str, set[str]] = {}
@@ -451,7 +449,7 @@ def resolve_products(
 
     alias_hits: list[tuple[int, str, str]] = []
     for alias in sorted(alias_owners, key=len, reverse=True):
-        m = re.search(rf"\b{re.escape(alias)}\b", normalized_query)
+        m = re.search(rf"\b{re.escape(alias)}\b", unmatched_query)
         if m:
             owners = sorted(alias_owners[alias])
             if len(owners) > 1:
@@ -460,11 +458,14 @@ def resolve_products(
                     resolution_notes=[f"ambiguous_alias:{alias}"],
                 )
             alias_hits.append((m.start(), alias, owners[0]))
+            unmatched_query = unmatched_query[:m.start()] + " " * len(m.group()) + unmatched_query[m.end():]
 
-    if alias_hits:
-        alias_hits.sort(key=lambda item: item[0])
-        ordered = list(dict.fromkeys(owner for _, _, owner in alias_hits))
-        return EntityResolution(products=ordered, resolution_notes=["alias"])
+    if exact_matches or alias_hits:
+        matches = sorted([*exact_matches, *((pos, owner) for pos, _, owner in alias_hits)])
+        exact_products = {name for _, name in exact_matches}
+        products = list(dict.fromkeys(name for _, name in matches))
+        note = "exact" if exact_products == set(products) else "alias"
+        return EntityResolution(products=products, resolution_notes=[note])
 
     # Bounded spelling variation fallback across distinctive product tokens.
     fuzzy_hits: list[tuple[int, str]] = []

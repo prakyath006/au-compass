@@ -5,7 +5,9 @@ _SENSITIVE = re.compile(
     r"[\w.+-]+@[\w.-]+\.[a-z]{2,}"
     r"|\b[a-z]{5}\d{4}[a-z]\b"
     r"|\b(?:otp|pin|cvv|passcode|password|aadhaar(?:\s+number)?|account\s+(?:number|no\.?))\s*"
-    r"(?:(?:is|equals)\s+|[:=#]\s*|(?=\d))\S+",
+    r"(?:(?:is|equals)\s+|[:=#]\s*|(?=\d))\S+"
+    r"|(?:ओटीपी|पिन|पासकोड|पासवर्ड|आधार(?:\s+नंबर)?|खाता\s+(?:संख्या|नंबर))\s*"
+    r"(?:(?:है)\s+|[:=#]\s*|(?=\d))\S+",
     re.IGNORECASE,
 )
 _IDENTIFIER_NUMBER = re.compile(r"(?<!\d)(?:\d[\s().-]*){6,}")
